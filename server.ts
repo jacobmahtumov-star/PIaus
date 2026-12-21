@@ -54,22 +54,14 @@ const PORT = Number(process.env.PORT) || 3000;
 const apiKey = process.env.GEMINI_API_KEY;
 
 // Shared module-scope SDK clients
-const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+const ai = new GoogleGenAI({ apiKey });
 
 const audioAi = new GoogleGenAI({
   apiKey,
   apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
-const liveAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+const liveAi = new GoogleGenAI({ apiKey });
 
 const app = express();
 app.use(express.json({ limit: '18mb' }));
