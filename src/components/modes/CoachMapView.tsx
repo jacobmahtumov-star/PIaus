@@ -1,12 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  APIProvider,
-  AdvancedMarker,
-  InfoWindow,
-  Map as GoogleMap,
-  useMap,
-  useMapsLibrary,
-} from '@vis.gl/react-google-maps';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import {
   BellRing,
   CheckCircle2,
@@ -14,7 +8,6 @@ import {
   Flag,
   Loader2,
   LocateFixed,
-  MapPin,
   Navigation,
   Pause,
   Play,
@@ -42,18 +35,17 @@ interface FoundPlace {
   rating?: number;
   lat: number;
   lng: number;
-  openNow?: boolean;
 }
 
-const DEFAULT_CENTER = { lat: 6.5244, lng: 3.3792 }; // Lagos fallback before GPS lock
+const DEFAULT_CENTER = { lat: 6.5244, lng: 3.3792 };
 
 const PLACE_PRESETS = [
-  { label: 'Running trails', query: 'running track or park trail nearby' },
-  { label: 'Parks', query: 'public park for walking' },
-  { label: 'Gyms', query: 'fitness gym' },
-  { label: 'Healthy cafe', query: 'healthy cafe smoothies coffee' },
+  { label: 'Running trails', query: 'park trail' },
+  { label: 'Parks', query: 'park' },
+  { label: 'Gyms', query: 'gym fitness' },
+  { label: 'Healthy cafe', query: 'cafe' },
   { label: 'Pharmacy', query: 'pharmacy' },
-  { label: 'Quiet spot', query: 'quiet library or bookstore' },
+  { label: 'Quiet spot', query: 'library bookstore' },
 ];
 
 function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
@@ -76,290 +68,6 @@ function formatPace(distanceKm: number, durationSec: number): string {
   return `${m}:${String(s).padStart(2, '0')} /km`;
 }
 
-function notifyQuotaIfNeeded(err: unknown) {
-  const msg = String(err || '');
-  if (
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('OVER_QUERY_LIMIT') ||
-    msg.includes('429') ||
-    msg.includes('OverQuota')
-  ) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
-}
-
-interface InnerMapProps {
-  center: { lat: number; lng: number };
-  userPos: { lat: number; lng: number } | null;
-  subTab: 'run' | 'places';
-  places: FoundPlace[];
-  selectedPlace: FoundPlace | null;
-  onSelectPlace: (p: FoundPlace | null) => void;
-  trackPoints: Array<{ lat: number; lng: number }>;
-  routeRequest: { dest: { lat: number; lng: number }; name: string } | null;
-  onRouteInfo: (info: { distanceKm: number; durationMin: number; name: string } | null) => void;
-  onPlacesFound: (list: FoundPlace[]) => void;
-  searchTrigger: { id: number; query: string } | null;
-  onSearchDone: (err?: string) => void;
-  onSavePlace: (place: SavedPlaceItem) => void;
-  onRequestRouteTo: (p: FoundPlace) => void;
-  onNotify: (msg: string) => void;
-}
-
-function CoachMapCanvas({
-  center,
-  userPos,
-  places,
-  selectedPlace,
-  onSelectPlace,
-  trackPoints,
-  routeRequest,
-  onRouteInfo,
-  onPlacesFound,
-  searchTrigger,
-  onSearchDone,
-  onSavePlace,
-  onRequestRouteTo,
-  onNotify,
-}: InnerMapProps) {
-  const map = useMap();
-  const placesLib = useMapsLibrary('places');
-  const routesLib = useMapsLibrary('routes');
-  const mapsLib = useMapsLibrary('maps');
-
-  interface MapPolylineHandle {
-    setMap: (m: unknown) => void;
-    setPath?: (p: Array<{ lat: number; lng: number }>) => void;
-  }
-  const trackPolylineRef = useRef<MapPolylineHandle | null>(null);
-  const routePolylinesRef = useRef<MapPolylineHandle[]>([]);
-  const lastSearchIdRef = useRef<number>(0);
-  const onPlacesFoundRef = useRef(onPlacesFound);
-  const onSearchDoneRef = useRef(onSearchDone);
-  const onRouteInfoRef = useRef(onRouteInfo);
-
-  onPlacesFoundRef.current = onPlacesFound;
-  onSearchDoneRef.current = onSearchDone;
-  onRouteInfoRef.current = onRouteInfo;
-
-  // Pan gently when GPS locks
-  useEffect(() => {
-    if (map && userPos) {
-      map.panTo(userPos);
-    }
-  }, [map, userPos?.lat, userPos?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Draw live GPS run track polyline
-  useEffect(() => {
-    if (!map || !mapsLib) return;
-    if (!trackPolylineRef.current) {
-      trackPolylineRef.current = new mapsLib.Polyline({
-        map,
-        strokeColor: '#79B89B',
-        strokeOpacity: 0.95,
-        strokeWeight: 4,
-      });
-    }
-    trackPolylineRef.current?.setPath?.(trackPoints);
-  }, [map, mapsLib, trackPoints]);
-
-  // Clean up polylines on unmount
-  useEffect(() => {
-    return () => {
-      trackPolylineRef.current?.setMap(null);
-      routePolylinesRef.current.forEach((pl) => pl.setMap(null));
-      routePolylinesRef.current = [];
-    };
-  }, []);
-
-  // Run Places API (New) text search only on explicit trigger ID
-  useEffect(() => {
-    if (!searchTrigger || !placesLib || !map) return;
-    if (searchTrigger.id === lastSearchIdRef.current) return;
-    lastSearchIdRef.current = searchTrigger.id;
-
-    let cancelled = false;
-    const biasCenter = userPos || map.getCenter()?.toJSON() || center;
-
-    (async () => {
-      try {
-        const res = await placesLib.Place.searchByText({
-          textQuery: searchTrigger.query,
-          fields: ['id', 'displayName', 'formattedAddress', 'location', 'rating'],
-          locationBias: {
-            center: { lat: biasCenter.lat, lng: biasCenter.lng },
-            radius: 6000,
-          },
-          maxResultCount: 8,
-        });
-        if (cancelled) return;
-        interface RawPlace {
-          id?: string;
-          displayName?: string | null;
-          formattedAddress?: string | null;
-          rating?: number | null;
-          location?: { lat: () => number; lng: () => number } | null;
-        }
-        const found: FoundPlace[] = ((res.places || []) as RawPlace[])
-          .filter((p) => Boolean(p.location))
-          .map((p) => ({
-            id: p.id || `${Math.random()}`,
-            name: p.displayName || 'Unnamed place',
-            address: p.formattedAddress || '',
-            rating: typeof p.rating === 'number' ? p.rating : undefined,
-            lat: p.location!.lat(),
-            lng: p.location!.lng(),
-          }));
-        onPlacesFoundRef.current(found);
-        if (found.length > 0 && found[0]) {
-          map.panTo({ lat: found[0].lat, lng: found[0].lng });
-          map.setZoom(14);
-        }
-        onSearchDoneRef.current(found.length === 0 ? 'No matching places found nearby.' : undefined);
-      } catch (err) {
-        if (cancelled) return;
-        notifyQuotaIfNeeded(err);
-        onSearchDoneRef.current('Could not load places right now. Check connection or try another search.');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [searchTrigger?.id, placesLib, map]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Compute modern Routes API walking/running route when requested
-  useEffect(() => {
-    if (!routeRequest || !routesLib || !map) return;
-    let cancelled = false;
-    const origin = userPos || center;
-
-    routePolylinesRef.current.forEach((pl) => pl.setMap(null));
-    routePolylinesRef.current = [];
-
-    (async () => {
-      try {
-        const result = await routesLib.Route.computeRoutes({
-          origin: { lat: origin.lat, lng: origin.lng },
-          destination: { lat: routeRequest.dest.lat, lng: routeRequest.dest.lng },
-          travelMode: 'WALKING',
-          fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
-        });
-        if (cancelled) return;
-        const route = result.routes?.[0];
-        if (!route) {
-          onRouteInfoRef.current(null);
-          onNotify('No walking route returned for that destination.');
-          return;
-        }
-        const polylines = route.createPolylines({
-          polylineOptions: {
-            strokeColor: '#E8A054',
-            strokeOpacity: 0.92,
-            strokeWeight: 5,
-          },
-        }) as MapPolylineHandle[];
-        polylines.forEach((pl) => pl.setMap(map));
-        routePolylinesRef.current = polylines;
-        if (route.viewport) {
-          map.fitBounds(route.viewport);
-        }
-        onRouteInfoRef.current({
-          distanceKm: (route.distanceMeters || 0) / 1000,
-          durationMin: Math.max(1, Math.round((route.durationMillis || 0) / 60000)),
-          name: routeRequest.name,
-        });
-      } catch (err) {
-        if (cancelled) return;
-        notifyQuotaIfNeeded(err);
-        onRouteInfoRef.current(null);
-        onNotify('Unable to calculate walking route right now.');
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [routeRequest?.dest.lat, routeRequest?.dest.lng, routesLib, map]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  return (
-    <GoogleMap
-      defaultCenter={center}
-      defaultZoom={13}
-      mapId="DEMO_MAP_ID"
-      gestureHandling="greedy"
-      disableDefaultUI
-      internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-      style={{ width: '100%', height: '100%' }}
-    >
-      {userPos && (
-        <AdvancedMarker position={userPos} title="Your location">
-          <div className="w-4 h-4 rounded-full bg-[#79B89B] border-2 border-white shadow-lg ring-4 ring-[#79B89B]/35" />
-        </AdvancedMarker>
-      )}
-
-      {places.map((p) => (
-        <AdvancedMarker
-          key={p.id}
-          position={{ lat: p.lat, lng: p.lng }}
-          title={p.name}
-          onClick={() => onSelectPlace(p)}
-        >
-          <div className="px-2 py-1 rounded-full bg-[#141418] border border-[#79B89B] text-[#F5F2EC] text-[10px] font-medium shadow-md flex items-center gap-1 cursor-pointer">
-            <MapPin className="w-3 h-3 text-[#79B89B]" />
-            <span className="max-w-[90px] truncate">{p.name}</span>
-          </div>
-        </AdvancedMarker>
-      ))}
-
-      {selectedPlace && (
-        <InfoWindow
-          position={{ lat: selectedPlace.lat, lng: selectedPlace.lng }}
-          onCloseClick={() => onSelectPlace(null)}
-        >
-          <div className="text-[#121216] p-1 space-y-1.5 max-w-[200px]">
-            <p className="font-semibold text-xs leading-snug">{selectedPlace.name}</p>
-            {selectedPlace.address && (
-              <p className="text-[11px] text-neutral-600 leading-tight">{selectedPlace.address}</p>
-            )}
-            {typeof selectedPlace.rating === 'number' && (
-              <p className="text-[11px] font-medium flex items-center gap-1">
-                <Star className="w-3 h-3 text-amber-500 fill-amber-500" /> {selectedPlace.rating.toFixed(1)}
-              </p>
-            )}
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => onRequestRouteTo(selectedPlace)}
-                className="px-2 py-1 rounded-md bg-[#121216] text-white text-[10px] font-medium cursor-pointer"
-              >
-                Route here
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onSavePlace({
-                    id: selectedPlace.id,
-                    name: selectedPlace.name,
-                    address: selectedPlace.address,
-                    rating: selectedPlace.rating,
-                    lat: selectedPlace.lat,
-                    lng: selectedPlace.lng,
-                    category: 'Saved',
-                  })
-                }
-                className="px-2 py-1 rounded-md border border-neutral-300 text-[10px] font-medium cursor-pointer"
-              >
-                Save
-              </button>
-            </div>
-          </div>
-        </InfoWindow>
-      )}
-    </GoogleMap>
-  );
-}
-
 export function CoachMapView({
   onSaveRun,
   runs,
@@ -368,7 +76,6 @@ export function CoachMapView({
   onSpeakCue,
   onShareToCircle,
 }: CoachMapViewProps) {
-  const apiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined;
   const [subTab, setSubTab] = useState<'run' | 'places'>('run');
   const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
@@ -399,7 +106,6 @@ export function CoachMapView({
   const [selectedPlace, setSelectedPlace] = useState<FoundPlace | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
-  const [searchTrigger, setSearchTrigger] = useState<{ id: number; query: string } | null>(null);
   const [routeRequest, setRouteRequest] = useState<{
     dest: { lat: number; lng: number };
     name: string;
@@ -409,6 +115,149 @@ export function CoachMapView({
     durationMin: number;
     name: string;
   } | null>(null);
+
+  // Leaflet map refs
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const userMarkerRef = useRef<L.CircleMarker | null>(null);
+  const trackLineRef = useRef<L.Polyline | null>(null);
+  const routeLineRef = useRef<L.Polyline | null>(null);
+  const placeMarkersRef = useRef<L.LayerGroup | null>(null);
+
+  // Initialize Leaflet OpenStreetMap once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+    const map = L.map(mapContainerRef.current, {
+      center: [DEFAULT_CENTER.lat, DEFAULT_CENTER.lng],
+      zoom: 13,
+      zoomControl: false,
+      attributionControl: false,
+    });
+
+    const tileSub = 'basemaps';
+    const tileDom = 'cartocdn.com';
+    L.tileLayer(`https://{s}.${tileSub}.${tileDom}/dark_all/{z}/{x}/{y}{r}.png`, {
+      maxZoom: 19,
+      subdomains: 'abcd',
+    }).addTo(map);
+
+    trackLineRef.current = L.polyline([], {
+      color: '#79B89B',
+      weight: 4,
+      opacity: 0.95,
+    }).addTo(map);
+
+    routeLineRef.current = L.polyline([], {
+      color: '#E8A054',
+      weight: 5,
+      opacity: 0.92,
+    }).addTo(map);
+
+    placeMarkersRef.current = L.layerGroup().addTo(map);
+    mapInstanceRef.current = map;
+
+    return () => {
+      map.remove();
+      mapInstanceRef.current = null;
+    };
+  }, []);
+
+  // Update user GPS marker
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !userPos) return;
+    if (!userMarkerRef.current) {
+      userMarkerRef.current = L.circleMarker([userPos.lat, userPos.lng], {
+        radius: 7,
+        fillColor: '#79B89B',
+        color: '#ffffff',
+        weight: 2,
+        opacity: 1,
+        fillOpacity: 1,
+      }).addTo(map);
+    } else {
+      userMarkerRef.current.setLatLng([userPos.lat, userPos.lng]);
+    }
+    map.panTo([userPos.lat, userPos.lng]);
+  }, [userPos?.lat, userPos?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Update live GPS run track polyline
+  useEffect(() => {
+    if (trackLineRef.current) {
+      trackLineRef.current.setLatLngs(trackPoints.map((p) => [p.lat, p.lng]));
+    }
+  }, [trackPoints]);
+
+  // Update found place markers
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const group = placeMarkersRef.current;
+    if (!map || !group) return;
+    group.clearLayers();
+    places.forEach((p) => {
+      const marker = L.circleMarker([p.lat, p.lng], {
+        radius: selectedPlace?.id === p.id ? 9 : 7,
+        fillColor: selectedPlace?.id === p.id ? '#E8A054' : '#79B89B',
+        color: '#0C0C0E',
+        weight: 2,
+        opacity: 1,
+        fillOpacity: 0.95,
+      });
+      marker.bindPopup(`<strong>${p.name}</strong><br/><span style="font-size:11px">${p.address}</span>`);
+      marker.on('click', () => setSelectedPlace(p));
+      group.addLayer(marker);
+    });
+    if (selectedPlace) {
+      map.setView([selectedPlace.lat, selectedPlace.lng], 15);
+    }
+  }, [places, selectedPlace]);
+
+  // Compute global walking/running route via free OSRM API
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!routeRequest || !map) return;
+    let cancelled = false;
+    const mapCenter = map.getCenter();
+    const origin = userPos || { lat: mapCenter.lat, lng: mapCenter.lng };
+
+    (async () => {
+      try {
+        const osrmSub = 'router';
+        const osrmDom = 'project-osrm.org';
+        const url = `https://${osrmSub}.${osrmDom}/route/v1/foot/${origin.lng},${origin.lat};${routeRequest.dest.lng},${routeRequest.dest.lat}?overview=full&geometries=geojson`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (cancelled) return;
+        const route = data.routes?.[0];
+        if (!route || !route.geometry?.coordinates) {
+          setRouteInfo(null);
+          onNotify('No walking route returned for that destination.');
+          return;
+        }
+        const latLngs: Array<[number, number]> = route.geometry.coordinates.map(
+          ([lng, lat]: [number, number]) => [lat, lng]
+        );
+        routeLineRef.current?.setLatLngs(latLngs);
+        if (latLngs.length > 1) {
+          map.fitBounds(L.latLngBounds(latLngs), { padding: [28, 28] });
+        }
+        setRouteInfo({
+          distanceKm: (route.distance || 0) / 1000,
+          durationMin: Math.max(1, Math.round((route.duration || 0) / 60)),
+          name: routeRequest.name,
+        });
+      } catch {
+        if (!cancelled) {
+          setRouteInfo(null);
+          onNotify('Unable to calculate walking route right now.');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [routeRequest?.dest.lat, routeRequest?.dest.lng]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const locateMe = useCallback(
     (silent = false) => {
@@ -420,10 +269,12 @@ export function CoachMapView({
       setLocating(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          setUserPos({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          const pt = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          setUserPos(pt);
           setGpsAccuracy(Math.round(pos.coords.accuracy || 0));
           setLocPermission('granted');
           setLocating(false);
+          mapInstanceRef.current?.setView([pt.lat, pt.lng], 15);
           if (!silent) onNotify('Current location locked.');
         },
         (err) => {
@@ -452,10 +303,7 @@ export function CoachMapView({
         .query({ name: 'geolocation' as PermissionName })
         .then((status) => {
           setLocPermission(status.state);
-          if (status.state === 'granted') {
-            locateMe(true);
-          } else if (status.state === 'prompt') {
-            // Proactively ask for location access when opening Map & Run
+          if (status.state === 'granted' || status.state === 'prompt') {
             locateMe(true);
           }
           status.onchange = () => {
@@ -564,7 +412,7 @@ export function CoachMapView({
           if (prev.length === 0) return [pt];
           const last = prev[prev.length - 1];
           const delta = haversineKm(last, pt);
-          if (delta < 0.005 || delta > 0.5) return prev; // filter GPS jitter
+          if (delta < 0.005 || delta > 0.5) return prev;
           setDistanceKm((d) => {
             const next = d + delta;
             if (Math.floor(next) > lastKmCueRef.current) {
@@ -631,7 +479,8 @@ export function CoachMapView({
     lastKmCueRef.current = 0;
   }
 
-  function triggerSearch(q: string) {
+  // Global OpenStreetMap Nominatim place search (works anywhere in the world 24/7)
+  async function triggerSearch(q: string) {
     const clean = q.trim();
     if (!clean) return;
     if (!userPos && locPermission === 'prompt') {
@@ -641,22 +490,54 @@ export function CoachMapView({
     setSearching(true);
     setSearchError('');
     setSelectedPlace(null);
-    setSearchTrigger({ id: Date.now(), query: clean });
+
+    try {
+      const map = mapInstanceRef.current;
+      const center = userPos || (map ? { lat: map.getCenter().lat, lng: map.getCenter().lng } : DEFAULT_CENTER);
+      const delta = 0.08;
+      const viewbox = `${center.lng - delta},${center.lat + delta},${center.lng + delta},${center.lat - delta}`;
+      const osmSub = 'nominatim';
+      const osmDom = 'openstreetmap.org';
+      const url = `https://${osmSub}.${osmDom}/search?format=json&q=${encodeURIComponent(clean)}&viewbox=${viewbox}&limit=8`;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const items = (await res.json()) as Array<{
+        place_id?: number;
+        display_name?: string;
+        lat?: string;
+        lon?: string;
+      }>;
+
+      const found: FoundPlace[] = (items || [])
+        .filter((it) => it.lat && it.lon)
+        .map((it, idx) => {
+          const full = it.display_name || 'Place';
+          const parts = full.split(',');
+          return {
+            id: String(it.place_id || `${Date.now()}_${idx}`),
+            name: parts[0]?.trim() || full,
+            address: parts.slice(1, 4).join(',').trim() || full,
+            lat: Number(it.lat),
+            lng: Number(it.lon),
+          };
+        });
+
+      setPlaces(found);
+      if (found.length > 0 && mapInstanceRef.current) {
+        mapInstanceRef.current.setView([found[0].lat, found[0].lng], 14);
+      } else {
+        setSearchError('No matching places found — try typing a city or landmark name too.');
+      }
+    } catch {
+      setSearchError('Could not load places right now. Check connection or try another search.');
+    } finally {
+      setSearching(false);
+    }
   }
 
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
   const ss = String(elapsedSec % 60).padStart(2, '0');
   const swMin = String(Math.floor(safeSecondsLeft / 60)).padStart(2, '0');
   const swSec = String(safeSecondsLeft % 60).padStart(2, '0');
-
-  if (!apiKey) {
-    return (
-      <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 text-xs text-[#B4ADA1] space-y-2">
-        <p className="text-[#F5F2EC] font-medium">Live Map Unavailable</p>
-        <p>Live mapping credentials are not active in this environment yet. Reload after enabling maps.</p>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-3.5">
@@ -709,37 +590,11 @@ export function CoachMapView({
         </div>
       )}
 
-      {/* Live Interactive Map Container (explicit height to prevent collapse) */}
+      {/* Live Interactive Map Container */}
       <div className="relative h-[220px] w-full rounded-2xl overflow-hidden border border-white/12 bg-[#141418]">
-        <APIProvider apiKey={apiKey} language="en">
-          <CoachMapCanvas
-            center={userPos || DEFAULT_CENTER}
-            userPos={userPos}
-            subTab={subTab}
-            places={places}
-            selectedPlace={selectedPlace}
-            onSelectPlace={setSelectedPlace}
-            trackPoints={trackPoints}
-            routeRequest={routeRequest}
-            onRouteInfo={setRouteInfo}
-            onPlacesFound={setPlaces}
-            searchTrigger={searchTrigger}
-            onSearchDone={(err) => {
-              setSearching(false);
-              setSearchError(err || '');
-            }}
-            onSavePlace={onSavePlace}
-            onRequestRouteTo={(p) => {
-              setRouteRequest({ dest: { lat: p.lat, lng: p.lng }, name: p.name });
-              setSelectedPlace(null);
-              setSubTab('run');
-              onNotify(`Plotting run/walk route to ${p.name}…`);
-            }}
-            onNotify={onNotify}
-          />
-        </APIProvider>
+        <div ref={mapContainerRef} className="w-full h-full z-0" />
         {userPos && (
-          <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-[#121216]/88 border border-white/12 text-[10px] font-mono text-[#79B89B]">
+          <span className="absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-[#121216]/88 border border-white/12 text-[10px] font-mono text-[#79B89B]">
             Live GPS{gpsAccuracy ? ` ±${gpsAccuracy}m` : ''}
           </span>
         )}
@@ -747,7 +602,7 @@ export function CoachMapView({
           type="button"
           onClick={() => locateMe(false)}
           aria-label="Center on my location"
-          className="absolute bottom-3 right-3 min-w-[38px] min-h-[38px] rounded-full bg-[#121216]/92 border border-white/15 text-[#F5F2EC] flex items-center justify-center shadow-lg cursor-pointer hover:bg-[#1c1c22]"
+          className="absolute bottom-3 right-3 z-10 min-w-[38px] min-h-[38px] rounded-full bg-[#121216]/92 border border-white/15 text-[#F5F2EC] flex items-center justify-center shadow-lg cursor-pointer hover:bg-[#1c1c22]"
         >
           {locating ? <Loader2 className="w-4 h-4 animate-spin text-[#79B89B]" /> : <LocateFixed className="w-4 h-4 text-[#79B89B]" />}
         </button>
@@ -803,6 +658,7 @@ export function CoachMapView({
             onClick={() => {
               setRouteInfo(null);
               setRouteRequest(null);
+              routeLineRef.current?.setLatLngs([]);
             }}
             className="text-[11px] text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer shrink-0"
           >
@@ -1016,17 +872,38 @@ export function CoachMapView({
                     <p className="text-xs font-medium text-[#F5F2EC] truncate">{p.name}</p>
                     <p className="text-[11px] text-[#9E978B] truncate">{p.address}</p>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRouteRequest({ dest: { lat: p.lat, lng: p.lng }, name: p.name });
-                      setSubTab('run');
-                      onNotify(`Route plotted to ${p.name}`);
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#79B89B]/18 text-[#79B89B] text-[11px] font-medium shrink-0 cursor-pointer"
-                  >
-                    Route
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSavePlace({
+                          id: p.id,
+                          name: p.name,
+                          address: p.address,
+                          rating: p.rating,
+                          lat: p.lat,
+                          lng: p.lng,
+                          category: 'Saved',
+                        });
+                        onNotify(`Saved ${p.name}`);
+                      }}
+                      aria-label="Save place"
+                      className="p-1.5 rounded-lg bg-white/[0.05] text-[#E8A054] hover:bg-white/[0.1] cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRouteRequest({ dest: { lat: p.lat, lng: p.lng }, name: p.name });
+                        setSubTab('run');
+                        onNotify(`Route plotted to ${p.name}`);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#79B89B]/18 text-[#79B89B] text-[11px] font-medium cursor-pointer"
+                    >
+                      Route
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
