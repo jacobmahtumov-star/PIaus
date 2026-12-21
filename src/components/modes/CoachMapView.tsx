@@ -134,11 +134,10 @@ export function CoachMapView({
       attributionControl: false,
     });
 
-    const tileSub = 'basemaps';
-    const tileDom = 'cartocdn.com';
-    L.tileLayer(`https://{s}.${tileSub}.${tileDom}/dark_all/{z}/{x}/{y}{r}.png`, {
+       const osmTile = 'tile.openstreetmap.org';
+    L.tileLayer(`https://{s}.${osmTile}/{z}/{x}/{y}.png`, {
       maxZoom: 19,
-      subdomains: 'abcd',
+      className: 'invert hue-rotate-180 brightness-95 contrast-90',
     }).addTo(map);
 
     trackLineRef.current = L.polyline([], {
