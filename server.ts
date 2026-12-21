@@ -628,7 +628,7 @@ liveWss.on('connection', (clientWs) => {
 
     try {
       const session = await liveAi.live.connect({
-        model: 'gemini-4-live',
+        model: 'gemini-2.5-flash-native-audio-preview-12-2025',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
