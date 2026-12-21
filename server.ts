@@ -81,12 +81,12 @@ const liveWss = new WebSocketServer({ noServer: true });
 const circleWss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (request, socket, head) => {
-  const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-  if (url.pathname === '/ws/live') {
+  const pathname = (request.url || '/').split('?')[0];
+  if (pathname === '/ws/live') {
     liveWss.handleUpgrade(request, socket, head, (ws) => {
       liveWss.emit('connection', ws, request);
     });
-  } else if (url.pathname === '/ws/circles') {
+  } else if (pathname === '/ws/circles') {
     circleWss.handleUpgrade(request, socket, head, (ws) => {
       circleWss.emit('connection', ws, request);
     });
