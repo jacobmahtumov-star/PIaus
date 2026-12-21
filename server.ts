@@ -228,6 +228,7 @@ function detectEmotionSimple(text: string): string {
 }
 
 function getApiErrorMessage(err: unknown): string {
+  console.error('REAL ERROR:', err);
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
   if (
