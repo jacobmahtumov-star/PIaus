@@ -67,7 +67,7 @@ const audioAi = new GoogleGenAI({
 
 const liveAi = new GoogleGenAI({
   apiKey,
-  apiVersion: 'v1alpha',
+  apiVersion: 'v1beta',
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
