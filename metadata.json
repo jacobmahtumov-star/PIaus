@@ -1,0 +1,6 @@
+{
+  "name": "PLAUS",
+  "description": "Built by Plaus.Production — a living voice companion and human connection space uniting families, friends, and strangers with emotionally attuned Friend, Work, News, and Coach voices, ambient music, live world briefings, and daily spoken reminders.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
