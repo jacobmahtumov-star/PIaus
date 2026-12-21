@@ -628,7 +628,8 @@ liveWss.on('connection', (clientWs) => {
     });
 
     try {
-      const session = await liveAi.live.connect({
+      console.log('STARTING LIVE SESSION...');
+      const connectPromise = liveAi.live.connect({
         model: 'gemini-2.5-flash-native-audio-preview-12-2025',
         config: {
           responseModalities: [Modality.AUDIO],
@@ -741,7 +742,8 @@ liveWss.on('connection', (clientWs) => {
               sendSafe({ type: 'error', message: getApiErrorMessage(err) });
             }
           },
-          onclose: () => {
+                    onclose: (ev: unknown) => {
+            console.error('LIVE CLOSE:', ev);
             if (!closing) {
               sendSafe({ type: 'closed' });
             }
@@ -749,7 +751,14 @@ liveWss.on('connection', (clientWs) => {
         },
       });
 
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Live connection timed out after 10s')), 10000)
+      );
+      const session = await Promise.race([connectPromise, timeoutPromise]);
+      console.log('LIVE SESSION CONNECTED!');
+
       activeSession = session;
+
       sendSafe({
         type: 'ready',
         mode: currentMode,
