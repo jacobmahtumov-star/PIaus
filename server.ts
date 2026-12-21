@@ -305,7 +305,7 @@ async function runPlausText(opts: {
 }): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 7000;
   const callPromise = ai.interactions.create({
-    model: 'gemini-3.5-flash-lite',
+    model: 'gemini-2.5-flash',
     input: opts.input,
     system_instruction: opts.systemInstruction,
     response_format: opts.schema
