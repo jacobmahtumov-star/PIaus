@@ -1,0 +1,94 @@
+{
+  "voices": [],
+  "circles": [
+    {
+      "id": "family-hearth",
+      "name": "Family Hearth",
+      "kind": "family",
+      "description": "A quiet private room for parents, siblings, and elders. Share check-ins, gentle reminders, and thinking-of-you pulses.",
+      "inviteCode": "HOME-24",
+      "members": [
+        "You",
+        "Game Host (Jacob)"
+      ],
+      "messages": [
+        {
+          "id": "welcome-family",
+          "author": "Plaus Room",
+          "kind": "text",
+          "text": "Share invite code HOME-24 or open this room on another device to stay connected in real time.",
+          "timestamp": "2026-12-20T18:55:42.087Z"
+        },
+        {
+          "author": "You",
+          "kind": "pulse",
+          "text": "Sent a quiet thinking-of-you pulse.",
+          "mood": "warm",
+          "id": "msg_b55d6401d8",
+          "timestamp": "2026-12-20T19:02:14.552Z"
+        },
+        {
+          "author": "Game Host (Jacob)",
+          "kind": "game",
+          "gameKind": "trivia",
+          "text": "What common kitchen ingredient never spoils and has actually been found edible in ancient Egyptian tombs?",
+          "gameAnswer": "Honey! Archaeologists found pots of honey thousands of years old that were still completely fine to eat, thanks to its low moisture and high acidity.",
+          "id": "msg_eac26e9e27",
+          "hasAudio": false,
+          "timestamp": "2026-12-20T19:41:47.028Z"
+        }
+      ],
+      "createdAt": "2026-12-20T18:55:42.087Z"
+    },
+    {
+      "id": "inner-friends",
+      "name": "Inner Friends",
+      "kind": "friends",
+      "description": "No feeds, no follower counts. Drop voice sparks, late-night questions, and warm check-ins for the people who matter most.",
+      "inviteCode": "SOUL-08",
+      "members": [
+        "You"
+      ],
+      "messages": [
+        {
+          "id": "welcome-friends",
+          "author": "Plaus Room",
+          "kind": "text",
+          "text": "Send a quiet pulse whenever you think of a friend — it chimes softly inside their open room.",
+          "timestamp": "2026-12-20T18:55:42.087Z"
+        }
+      ],
+      "createdAt": "2026-12-20T18:55:42.087Z"
+    },
+    {
+      "id": "open-table",
+      "name": "Open Table",
+      "kind": "open",
+      "description": "One daily human prompt shared with kind strangers around the world. Leave an honest sentence; zero algorithms or likes.",
+      "inviteCode": "OPEN-01",
+      "prompt": "What small moment made today feel lighter?",
+      "members": [
+        "You"
+      ],
+      "messages": [
+        {
+          "id": "welcome-open",
+          "author": "Today’s Prompt",
+          "kind": "text",
+          "text": "What small moment made today feel lighter?",
+          "timestamp": "2026-12-20T18:55:42.087Z"
+        }
+      ],
+      "createdAt": "2026-12-20T18:55:42.087Z"
+    }
+  ],
+  "syncSpaces": {
+    "PLS-6E764": {
+      "code": "PLS-6E764",
+      "payload": {
+        "nickname": "Jacob"
+      },
+      "updatedAt": "2026-12-20T19:41:47.032Z"
+    }
+  }
+}
