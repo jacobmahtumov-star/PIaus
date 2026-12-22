@@ -15,6 +15,8 @@ import {
   buildModeSystemInstruction,
   buildSpeechStyle,
   addHumanTextureForTts,
+  getSubPersonaPrompt,
+  stripMarkdownPlain,
   getTtsLanguageCode,
   CURATED_STUDIO_VOICES,
   type ModeKey,
@@ -30,6 +32,7 @@ import {
   type GroundStyleKey,
   type HumanStyleKey,
   type MemoryFactInput,
+  type PersonContextInput,
   type AdaptiveProfileInput,
 } from './server/personas.ts';
 import { fetchLiveWeather, fetchVerifiedNews } from './server/liveFeeds.ts';
@@ -54,14 +57,22 @@ const PORT = Number(process.env.PORT) || 3000;
 const apiKey = process.env.GEMINI_API_KEY;
 
 // Shared module-scope SDK clients
-const ai = new GoogleGenAI({ apiKey });
+const ai = new GoogleGenAI({
+  apiKey,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
 
 const audioAi = new GoogleGenAI({
   apiKey,
   apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
-const liveAi = new GoogleGenAI({ apiKey });
+const liveAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: 'v1beta',
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
 
 const app = express();
 app.use(express.json({ limit: '18mb' }));
@@ -73,12 +84,12 @@ const liveWss = new WebSocketServer({ noServer: true });
 const circleWss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (request, socket, head) => {
-  const pathname = (request.url || '/').split('?')[0];
-  if (pathname === '/ws/live') {
+  const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+  if (url.pathname === '/ws/live') {
     liveWss.handleUpgrade(request, socket, head, (ws) => {
       liveWss.emit('connection', ws, request);
     });
-  } else if (pathname === '/ws/circles') {
+  } else if (url.pathname === '/ws/circles') {
     circleWss.handleUpgrade(request, socket, head, (ws) => {
       circleWss.emit('connection', ws, request);
     });
@@ -220,7 +231,6 @@ function detectEmotionSimple(text: string): string {
 }
 
 function getApiErrorMessage(err: unknown): string {
-  console.error('REAL ERROR:', err);
   const raw = err instanceof Error ? err.message : String(err || '');
   const lower = raw.toLowerCase();
   if (
@@ -298,7 +308,7 @@ async function runPlausText(opts: {
 }): Promise<string> {
   const timeoutMs = opts.timeoutMs ?? 7000;
   const callPromise = ai.interactions.create({
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     input: opts.input,
     system_instruction: opts.systemInstruction,
     response_format: opts.schema
@@ -372,13 +382,46 @@ const LIVE_TOOLS: FunctionDeclaration[] = [
   },
   {
     name: 'switch_mode',
-    description: 'Switch Plaus conversation mode between friend, work, news, coach, heart, haven, and craft.',
+    description:
+      'Switch Plaus conversation mode across all 11 spaces: friend, human, work, coach, steward, news, heart, roots, haven, craft, ground.',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        mode: { type: Type.STRING, description: 'One of: friend, work, news, coach, heart, haven, craft' },
+        mode: {
+          type: Type.STRING,
+          description:
+            'One of: friend, human, work, coach, steward, news, heart, roots, haven, craft, ground',
+        },
       },
       required: ['mode'],
+    },
+  },
+  {
+    name: 'add_task',
+    description:
+      'Add a clear, concrete action item straight into Today’s Tasks inside Day -> Rhythm when the listener mentions something they need to do.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        text: { type: Type.STRING, description: 'Short concrete task sentence' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'log_mood',
+    description:
+      'Record the listener’s current emotional check-in quietly when they clearly express how they are feeling today.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        emotion: {
+          type: Type.STRING,
+          description:
+            'One of: calm, warm, joyful, reflective, anxious, tired, focused, curious, hopeful',
+        },
+      },
+      required: ['emotion'],
     },
   },
   {
@@ -487,13 +530,45 @@ const INTERACTION_TOOLS = [
   {
     type: 'function' as const,
     name: 'switch_mode',
-    description: 'Switch active mode to friend, work, news, coach, heart, haven, or craft.',
+    description:
+      'Switch active mode across all 11 spaces: friend, human, work, coach, steward, news, heart, roots, haven, craft, or ground.',
     parameters: {
       type: 'object',
       properties: {
-        mode: { type: 'string', description: 'friend, work, news, coach, heart, haven, or craft' },
+        mode: {
+          type: 'string',
+          description:
+            'friend, human, work, coach, steward, news, heart, roots, haven, craft, or ground',
+        },
       },
       required: ['mode'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'add_task',
+    description: 'Add a concrete action item to Today’s Tasks.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Short concrete task' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    type: 'function' as const,
+    name: 'log_mood',
+    description: 'Log the listener’s current emotional state.',
+    parameters: {
+      type: 'object',
+      properties: {
+        emotion: {
+          type: 'string',
+          description: 'calm, warm, joyful, reflective, anxious, tired, focused, curious, or hopeful',
+        },
+      },
+      required: ['emotion'],
     },
   },
   {
@@ -569,6 +644,9 @@ liveWss.on('connection', (clientWs) => {
     language?: string;
     practiceLanguage?: boolean;
     memories?: MemoryFactInput[];
+    people?: PersonContextInput[];
+    openTasks?: string[];
+    recentMoods?: string[];
     adaptive?: AdaptiveProfileInput;
     localTime?: string;
     newsLength?: 'flash' | 'brief' | 'deep';
@@ -612,6 +690,9 @@ liveWss.on('connection', (clientWs) => {
       language: init.language,
       practiceLanguage: init.practiceLanguage,
       memories: init.memories,
+      people: init.people,
+      openTasks: init.openTasks,
+      recentMoods: init.recentMoods,
       adaptive: init.adaptive,
       localTime: init.localTime,
       customVoice: resolved.customVoice,
@@ -620,9 +701,8 @@ liveWss.on('connection', (clientWs) => {
     });
 
     try {
-      console.log('STARTING LIVE SESSION...');
-      const connectPromise = liveAi.live.connect({
-        model: 'models/gemini-2.5-flash-native-audio-preview-09-2025',
+      const session = await liveAi.live.connect({
+        model: 'gemini-4-live',
         config: {
           responseModalities: [Modality.AUDIO],
           speechConfig: {
@@ -734,8 +814,7 @@ liveWss.on('connection', (clientWs) => {
               sendSafe({ type: 'error', message: getApiErrorMessage(err) });
             }
           },
-                    onclose: (ev: unknown) => {
-            console.error('LIVE CLOSE:', ev);
+          onclose: () => {
             if (!closing) {
               sendSafe({ type: 'closed' });
             }
@@ -743,14 +822,7 @@ liveWss.on('connection', (clientWs) => {
         },
       });
 
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Live connection timed out after 10s')), 10000)
-      );
-      const session = await Promise.race([connectPromise, timeoutPromise]);
-      console.log('LIVE SESSION CONNECTED!');
-
       activeSession = session;
-
       sendSafe({
         type: 'ready',
         mode: currentMode,
@@ -791,6 +863,9 @@ liveWss.on('connection', (clientWs) => {
         language?: string;
         practiceLanguage?: boolean;
         memories?: MemoryFactInput[];
+        people?: PersonContextInput[];
+        openTasks?: string[];
+        recentMoods?: string[];
         adaptive?: AdaptiveProfileInput;
         localTime?: string;
         newsLength?: 'flash' | 'brief' | 'deep';
@@ -818,6 +893,9 @@ liveWss.on('connection', (clientWs) => {
           language: msg.language,
           practiceLanguage: msg.practiceLanguage,
           memories: msg.memories,
+          people: msg.people,
+          openTasks: msg.openTasks,
+          recentMoods: msg.recentMoods,
           adaptive: msg.adaptive,
           localTime: msg.localTime,
           newsLength: msg.newsLength,
@@ -851,6 +929,9 @@ liveWss.on('connection', (clientWs) => {
           language: msg.language,
           practiceLanguage: msg.practiceLanguage,
           memories: msg.memories,
+          people: msg.people,
+          openTasks: msg.openTasks,
+          recentMoods: msg.recentMoods,
           adaptive: msg.adaptive,
           localTime: msg.localTime,
           customVoice: resolved.customVoice,
@@ -1123,9 +1204,20 @@ app.post('/api/speak', async (req, res) => {
       heartStyle,
       havenStyle,
       craftStyle,
-      newsStyle
+      newsStyle,
+      rootsStyle,
+      stewardStyle,
+      groundStyle,
+      humanStyle
     );
-    const spokenText = addHumanTextureForTts(text.slice(0, 3200), activeMode, emotion, friendStyle);
+    const spokenText = addHumanTextureForTts(
+      text.slice(0, 3200),
+      activeMode,
+      emotion,
+      friendStyle,
+      rootsStyle,
+      groundStyle
+    );
 
     const synth = async (modelId: string) => {
       const interaction = await audioAi.interactions.create({
@@ -1200,6 +1292,9 @@ app.post('/api/converse', async (req, res) => {
       language,
       practiceLanguage,
       memories,
+      people,
+      openTasks,
+      recentMoods,
       adaptive,
       localTime,
       newsLength,
@@ -1229,6 +1324,9 @@ app.post('/api/converse', async (req, res) => {
       language?: string;
       practiceLanguage?: boolean;
       memories?: MemoryFactInput[];
+      people?: PersonContextInput[];
+      openTasks?: string[];
+      recentMoods?: string[];
       adaptive?: AdaptiveProfileInput;
       localTime?: string;
       newsLength?: 'flash' | 'brief' | 'deep';
@@ -1285,6 +1383,9 @@ app.post('/api/converse', async (req, res) => {
       language,
       practiceLanguage,
       memories,
+      people,
+      openTasks,
+      recentMoods,
       adaptive,
       localTime,
       customVoice: resolved.customVoice,
@@ -1353,16 +1454,23 @@ app.post('/api/converse', async (req, res) => {
     let citations: Array<{ url: string; title?: string; domain?: string }> = liveCitations;
 
     try {
+      const deeperMode =
+        activeMode === 'work' ||
+        activeMode === 'human' ||
+        activeMode === 'heart' ||
+        activeMode === 'haven' ||
+        activeMode === 'steward' ||
+        activeMode === 'craft';
       const turn1 = await Promise.race([
         ai.interactions.create({
           model: 'gemini-3.5-flash-lite',
           input: fullInput,
           system_instruction: systemInstruction,
           tools: INTERACTION_TOOLS,
-          generation_config: { thinking_level: activeMode === 'work' ? 'low' : 'minimal' },
+          generation_config: { thinking_level: deeperMode ? 'low' : 'minimal' },
           store: false,
         }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8500)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 10500)),
       ]);
 
       let finalInteraction = turn1;
@@ -1436,6 +1544,7 @@ app.post('/api/converse', async (req, res) => {
     }
 
     if (!replyText) replyText = "I'm right here with you. Tell me a bit more.";
+    replyText = stripMarkdownPlain(replyText);
     const emotion = detectEmotionSimple(userText);
 
     let audioBase64Out: string | undefined;
@@ -1453,13 +1562,19 @@ app.post('/api/converse', async (req, res) => {
           heartStyle,
           havenStyle,
           craftStyle,
-          newsStyle
+          newsStyle,
+          rootsStyle,
+          stewardStyle,
+          groundStyle,
+          humanStyle
         );
         const spokenText = addHumanTextureForTts(
           replyText.slice(0, 1800),
           activeMode,
           emotion,
-          friendStyle
+          friendStyle,
+          rootsStyle,
+          groundStyle
         );
         const tts = await audioAi.interactions.create({
           model: 'gemini-3.8-flash-lite-tts',
@@ -1600,7 +1715,7 @@ app.post('/api/friend/fun', async (req, res) => {
       timeoutMs: 6000,
     });
     if (text) {
-      res.json({ text });
+      res.json({ text: stripMarkdownPlain(text) });
       return;
     }
   } catch {
@@ -1682,11 +1797,11 @@ ${input}`,
       const text = await runPlausText({
         input: prompts[task || 'breakdown'] || prompts.breakdown,
         systemInstruction: styleInstruction,
-        thinkingLevel: task === 'warroom' ? 'low' : 'minimal',
-        timeoutMs: 8500,
+        thinkingLevel: task === 'warroom' || task === 'meeting' ? 'low' : 'minimal',
+        timeoutMs: 10000,
       });
       if (text) {
-        res.json({ text, citations });
+        res.json({ text: stripMarkdownPlain(text), citations });
         return;
       }
     } catch {
@@ -1721,13 +1836,13 @@ app.post('/api/coach/plan', async (req, res) => {
     });
     try {
       const text = await runPlausText({
-        input: `Build a practical, crisp, step-by-step plan the listener can start right now for: ${input.trim()}. Keep it compact, realistic, and motivating (under 180 words).`,
+        input: `Build a practical, crisp, step-by-step plan the listener can start right now for: ${input.trim()}. Keep it compact, realistic, and motivating (under 180 words). Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
         thinkingLevel: 'minimal',
-        timeoutMs: 7000,
+        timeoutMs: 8000,
       });
       if (text) {
-        res.json({ text });
+        res.json({ text: stripMarkdownPlain(text) });
         return;
       }
     } catch {
@@ -1766,13 +1881,13 @@ app.post('/api/heart/craft', async (req, res) => {
     };
     try {
       const text = await runPlausText({
-        input: promptMap[kind || 'love_note'] || promptMap.love_note,
+        input: `${promptMap[kind || 'love_note'] || promptMap.love_note} Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
-        thinkingLevel: 'minimal',
-        timeoutMs: 7000,
+        thinkingLevel: kind === 'repair' || kind === 'apology' ? 'low' : 'minimal',
+        timeoutMs: 9000,
       });
       if (text) {
-        res.json({ text });
+        res.json({ text: stripMarkdownPlain(text) });
         return;
       }
     } catch {
@@ -1809,13 +1924,13 @@ app.post('/api/haven/hold', async (req, res) => {
     };
     try {
       const text = await runPlausText({
-        input: promptMap[kind || 'untangle'] || promptMap.untangle,
+        input: `${promptMap[kind || 'untangle'] || promptMap.untangle}\nPlain text only, no markdown.`,
         systemInstruction: styleInstruction,
-        thinkingLevel: 'minimal',
-        timeoutMs: 7000,
+        thinkingLevel: 'low',
+        timeoutMs: 9000,
       });
       if (text) {
-        res.json({ text });
+        res.json({ text: stripMarkdownPlain(text) });
         return;
       }
     } catch {
@@ -1832,12 +1947,21 @@ app.post('/api/haven/hold', async (req, res) => {
 // Craft mode: creative sparks, lyrics, story openings, dream travel & sharp editing
 app.post('/api/craft/spark', async (req, res) => {
   try {
-    const { kind, input, craftStyle } = req.body as {
+    const { kind, input, craftStyle, vibeTone } = req.body as {
       kind?: 'lyrics' | 'story' | 'travel' | 'edit' | 'names' | 'twist';
       input?: string;
       craftStyle?: CraftStyleKey;
+      vibeTone?: 'punchy' | 'lyrical' | 'raw';
     };
     const promptInput = input?.trim() || 'late-night rain in a new city';
+    const toneLine =
+      vibeTone === 'punchy'
+        ? 'Keep rhythm razor-tight, crisp, and high-impact.'
+        : vibeTone === 'lyrical'
+          ? 'Lean into evocative sensory rhythm and musical phrasing.'
+          : vibeTone === 'raw'
+            ? 'Keep it stripped-back, candid, unvarnished, and brutally honest.'
+            : '';
     const styleInstruction = buildModeSystemInstruction({
       mode: 'craft',
       craftStyle: craftStyle || 'muse',
@@ -1852,13 +1976,13 @@ app.post('/api/craft/spark', async (req, res) => {
     };
     try {
       const text = await runPlausText({
-        input: promptMap[kind || 'story'] || promptMap.story,
+        input: `${promptMap[kind || 'story'] || promptMap.story} ${toneLine} Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
-        thinkingLevel: 'minimal',
-        timeoutMs: 7500,
+        thinkingLevel: kind === 'edit' || kind === 'lyrics' || kind === 'story' ? 'low' : 'minimal',
+        timeoutMs: 9500,
       });
       if (text) {
-        res.json({ text });
+        res.json({ text: stripMarkdownPlain(text) });
         return;
       }
     } catch {
@@ -2191,14 +2315,16 @@ app.post('/api/letters/craft', async (req, res) => {
   }
 });
 
-// Human+ Roundtable: 2–4 distinct personalities across ANY mode respond together in one living conversation
+// Human+ Roundtable: 2–4 distinct personalities across ANY mode respond together & react to each other
 app.post('/api/human/council', async (req, res) => {
   try {
-    const { question, seats, humanStyle, memories, nickname } = req.body as {
+    const { question, seats, humanStyle, memories, people, previousTurns, nickname } = req.body as {
       question?: string;
-      seats?: Array<{ id: string; mode: string; styleId: string; name: string; role: string }>;
+      seats?: Array<{ id: string; mode: string; styleId: string; name?: string; speaker?: string; role?: string }>;
       humanStyle?: string;
       memories?: string[];
+      people?: PersonContextInput[];
+      previousTurns?: Array<{ question: string; synthesis: string }>;
       nickname?: string;
     };
     const prompt = (question || '').trim();
@@ -2206,7 +2332,7 @@ app.post('/api/human/council', async (req, res) => {
       res.status(400).json({ error: 'Bring a real question or situation to the table first.' });
       return;
     }
-    const tableSeats =
+    const rawSeats =
       Array.isArray(seats) && seats.length > 0
         ? seats.slice(0, 4)
         : [
@@ -2214,24 +2340,55 @@ app.post('/api/human/council', async (req, res) => {
             { id: 's2', mode: 'work', styleId: 'straightforward', name: 'Marcus', role: 'Blunt Strategist' },
             { id: 's3', mode: 'heart', styleId: 'tender', name: 'Nora', role: 'Heart & Bonds' },
           ];
+    const tableSeats = rawSeats.map((s, idx) => ({
+      id: s.id || `s${idx + 1}`,
+      mode: s.mode || 'friend',
+      styleId: s.styleId || 'warm',
+      name: (s.name || s.speaker || `Speaker ${idx + 1}`).trim(),
+      role: (s.role || s.mode || 'Perspective').trim(),
+    }));
     const memNote =
       Array.isArray(memories) && memories.length > 0
         ? `Real context about the listener:\n- ${memories.slice(0, 6).join('\n- ')}`
         : '';
+    const peopleNote =
+      Array.isArray(people) && people.length > 0
+        ? `People who matter to them: ${people
+            .slice(0, 6)
+            .map((p) => `${p.name} (${p.relation})`)
+            .join(', ')}`
+        : '';
+    const priorNote =
+      Array.isArray(previousTurns) && previousTurns.length > 0
+        ? `Previous roundtable round(s):\n${previousTurns
+            .slice(-2)
+            .map((t, i) => `Round ${i + 1}: "${t.question}" -> Takeaway: "${t.synthesis}"`)
+            .join('\n')}`
+        : '';
     const who = nickname?.trim() ? `Address them naturally as ${nickname.trim()} when fitting.` : '';
+    const seatProfiles = tableSeats
+      .map((s) => {
+        const persona = getSubPersonaPrompt(s.mode, s.styleId).replace(/\n/g, ' ').slice(0, 420);
+        return `- seatId="${s.id}" speaker="${s.name}" (${s.role}): ${persona}`;
+      })
+      .join('\n');
 
     try {
       const jsonText = await runPlausText({
-        input: `Hold a genuine, moving, sharp roundtable (${humanStyle || 'council'} vibe) for this question:
+        input: `Hold a deeply vivid, sharp, unmistakably human roundtable (${humanStyle || 'council'} vibe) for this question:
 "${prompt}"
 
-People seated at the table:
-${tableSeats.map((s) => `- seatId="${s.id}" speaker="${s.name}" (${s.mode} / ${s.styleId} — ${s.role})`).join('\n')}
+${priorNote}
 
-Each person must speak in their OWN unmistakable voice (2-3 crisp spoken sentences max), respectfully noticing or building on each other — never sounding identical or generic.
-Then add a concise 1-2 sentence "synthesis" giving the single clearest grounded next step.
+Voices seated at the table (honor each speaker's exact voice fingerprint):
+${seatProfiles}
+
+Rules:
+- Each speaker speaks 2-3 punchy natural spoken sentences ONLY — zero markdown, zero clichés, zero identical phrasing.
+- Later speakers should genuinely react to, agree with, or respectfully push back on an earlier speaker BY NAME (so it feels like a real conversation around one table, not separate essays).
+- Then write a razor-clear 1-2 sentence "synthesis" distilling the tension into one concrete next step.
 Return JSON only with keys: replies (array of { seatId, speaker, text }), synthesis.`,
-        systemInstruction: `You are Human+ inside Plaus — a living roundtable where distinct human personalities sit together to help someone think, feel, and choose bravely. ${who} ${memNote} Never mention models or tools.`,
+        systemInstruction: `You are Human+ inside Plaus — a living roundtable where unmistakable human voices sit across from someone who needs honesty, heart, and clarity. ${who} ${memNote} ${peopleNote} Never mention models, prompts, or tools.`,
         schema: {
           type: 'object',
           properties: {
@@ -2252,7 +2409,7 @@ Return JSON only with keys: replies (array of { seatId, speaker, text }), synthe
           required: ['replies', 'synthesis'],
         },
         thinkingLevel: 'minimal',
-        timeoutMs: 11000,
+        timeoutMs: 22000,
       });
       const parsed = safeParseJson<{
         replies?: Array<{ seatId?: string; speaker?: string; text?: string }>;
@@ -2264,22 +2421,28 @@ Return JSON only with keys: replies (array of { seatId, speaker, text }), synthe
           return {
             seatId: s.id,
             speaker: s.name,
-            text: (hit?.text || `I hear how much weight this carries — take one honest step forward without losing yourself.`).trim(),
+            mode: s.mode,
+            text: stripMarkdownPlain(
+              (hit?.text || `I hear how much weight this carries — take one honest step forward without losing yourself.`).trim()
+            ),
           };
         });
         res.json({
           replies: merged,
-          synthesis: (parsed.synthesis || 'Listen closely to what gave you relief to read, then take one calm step today.').trim(),
+          synthesis: stripMarkdownPlain(
+            (parsed.synthesis || 'Listen closely to what gave you relief to read, then take one calm step today.').trim()
+          ),
         });
         return;
       }
-    } catch {
-      // Cohesive fallback
+    } catch (err) {
+      console.warn('Human+ council fallback:', err instanceof Error ? err.message : err);
     }
     res.json({
       replies: tableSeats.map((s, idx) => ({
         seatId: s.id,
         speaker: s.name,
+        mode: s.mode,
         text:
           idx === 0
             ? `First, breathe — you don’t have to solve the entire year tonight. What part of this is actually draining you most right now?`
@@ -2293,18 +2456,6 @@ Return JSON only with keys: replies (array of { seatId, speaker, text }), synthe
     res.status(500).json({ error: getApiErrorMessage(err) });
   }
 });
-
-function stripMarkdownPlain(raw: string): string {
-  return raw
-    .replace(/^#{1,6}\s*/gm, '')
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/__(.+?)__/g, '$1')
-    .replace(/\*(.+?)\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^\s*[*•-]\s+/gm, '• ')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
 
 // Roots Mode: bedtime stories, elder life-story interviews, patient homework & family lore
 app.post('/api/roots/craft', async (req, res) => {
