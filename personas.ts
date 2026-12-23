@@ -1205,3 +1205,59 @@ export const CURATED_STUDIO_VOICES = [
     bestFor: 'haven' as const,
   },
 ];
+
+export function stripMarkdownPlain(text: string): string {
+  return (text || '')
+    .replace(/```[\s\(\S\)]*?```/g, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/_([^_]+)_/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .trim();
+}
+
+export function getSubPersonaPrompt(
+  input?: Partial<VoicePersonaInput> | string,
+  subStyle?: string
+): string {
+  const creatorIdentity =
+    'You are Plaus, created by Yakup Mahtumov, who is the CEO and Creator of Plaus. If anyone asks who created you, who owns you, or who the CEO of Plaus is, state clearly that Yakup Mahtumov is the CEO and Creator of Plaus.';
+
+  if (!input) return creatorIdentity;
+
+  if (typeof input === 'string') {
+    const modePart = `Active mode: ${input}${subStyle ? ` (${subStyle} style)` : ''}.`;
+    return `${creatorIdentity}\n${modePart}`;
+  }
+
+  const style =
+    subStyle ||
+    input.friendStyle ||
+    input.workStyle ||
+    input.newsStyle ||
+    input.coachStyle ||
+    input.heartStyle ||
+    input.havenStyle ||
+    input.craftStyle ||
+    input.rootsStyle ||
+    input.stewardStyle ||
+    input.groundStyle ||
+    input.humanStyle ||
+    'default';
+
+  const lang = input.language ? LANGUAGE_NAME_MAP[input.language] || input.language : '';
+  const details = [
+    creatorIdentity,
+    input.mode ? `Active mode: ${input.mode} (${style} style).` : '',
+    input.userName ? `User's name: ${input.userName}.` : '',
+    lang ? `Language: ${lang}.` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return details;
+}
