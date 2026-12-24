@@ -2329,15 +2329,46 @@ export default function App() {
     if (mins) showToast(`Music will fade gently in ${mins} min.`);
   }
 
+  const activeStyleId =
+    mode === 'friend'
+      ? friendStyle
+      : mode === 'work'
+        ? workStyle
+        : mode === 'news'
+          ? newsStyle
+          : mode === 'coach'
+            ? coachStyle
+            : mode === 'heart'
+              ? heartStyle
+              : mode === 'haven'
+                ? havenStyle
+                : mode === 'roots'
+                  ? rootsStyle
+                  : mode === 'steward'
+                    ? stewardStyle
+                    : mode === 'ground'
+                      ? groundStyle
+                      : mode === 'human'
+                        ? humanStyle
+                        : craftStyle;
+
   const livingPresence = useMemo(
     () =>
       getCompanionLivingState(
         mode,
         activeMeta.accentHex,
         toneReading,
-        activeVoiceLabel !== activeMeta.companionName ? activeVoiceLabel : undefined
+        activeVoiceLabel !== activeMeta.companionName ? activeVoiceLabel : undefined,
+        activeStyleId
       ),
-    [mode, activeMeta.accentHex, activeMeta.companionName, toneReading, activeVoiceLabel]
+    [
+      mode,
+      activeMeta.accentHex,
+      activeMeta.companionName,
+      toneReading,
+      activeVoiceLabel,
+      activeStyleId,
+    ]
   );
 
   const orbLabel =
@@ -2384,29 +2415,6 @@ export default function App() {
                       : mode === 'human'
                         ? HUMAN_STYLES.find((s) => s.id === humanStyle)?.label || 'Council'
                         : CRAFT_STYLES.find((s) => s.id === craftStyle)?.label || 'Muse';
-
-  const activeStyleId =
-    mode === 'friend'
-      ? friendStyle
-      : mode === 'work'
-        ? workStyle
-        : mode === 'news'
-          ? newsStyle
-          : mode === 'coach'
-            ? coachStyle
-            : mode === 'heart'
-              ? heartStyle
-              : mode === 'haven'
-                ? havenStyle
-                : mode === 'roots'
-                  ? rootsStyle
-                  : mode === 'steward'
-                    ? stewardStyle
-                    : mode === 'ground'
-                      ? groundStyle
-                      : mode === 'human'
-                        ? humanStyle
-                        : craftStyle;
 
   const starterPrompts = getStarterPrompts(mode, activeStyleId);
   const currentVibeTitle = MUSIC_VIBES.find((v) => v.id === playingVibe)?.title;
