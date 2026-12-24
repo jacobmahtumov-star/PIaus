@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Check,
+  Copy,
   Heart,
   Laugh,
   Loader2,
@@ -23,6 +24,7 @@ import {
   type MemoryCapsule,
   type MusicVibeId,
 } from '../../types/plaus';
+import { SoundscapeMixerPanel } from '../SoundscapeMixerPanel';
 
 interface FriendSuiteProps {
   friendStyle: FriendStyleId;
@@ -46,6 +48,7 @@ interface FriendSuiteProps {
   onAskCompanion: (prompt: string) => void;
   onSpeakText: (text: string) => Promise<void>;
   onSendCircleSpark: (text: string) => void;
+  onOpenBedtimeRadio?: () => void;
 }
 
 const HUMAN_QUESTIONS = [
@@ -101,6 +104,7 @@ export function FriendSuite({
   onAskCompanion,
   onSpeakText,
   onSendCircleSpark,
+  onOpenBedtimeRadio,
 }: FriendSuiteProps) {
   const [section, setSection] = useState<'fun' | 'music' | 'care'>('fun');
   const [funTopic, setFunTopic] = useState('');
@@ -109,6 +113,7 @@ export function FriendSuite({
   const [funLoading, setFunLoading] = useState(false);
   const [funError, setFunError] = useState('');
   const [showRiddleAnswer, setShowRiddleAnswer] = useState(false);
+  const [funCopied, setFunCopied] = useState(false);
 
   const [breathingActive, setBreathingActive] = useState(false);
   const [breathPhase, setBreathPhase] = useState<'Inhale' | 'Hold' | 'Exhale'>('Inhale');
@@ -186,8 +191,13 @@ export function FriendSuite({
   return (
     <div className="space-y-5">
       {/* Sub-personality selector */}
-      <div>
-        <p className="text-[11px] text-[#9E978B] mb-2">Friend vibe</p>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="text-[#9E978B]">Friend vibe</span>
+          <span className="text-[#E8A054] truncate">
+            {(FRIEND_STYLES.find((s) => s.id === friendStyle) || FRIEND_STYLES[0]).vibe}
+          </span>
+        </div>
         <div className="grid grid-cols-3 gap-1.5">
           {FRIEND_STYLES.map((st) => {
             const active = friendStyle === st.id;
@@ -196,7 +206,7 @@ export function FriendSuite({
                 key={st.id}
                 type="button"
                 onClick={() => onSelectStyle(st.id)}
-                title={st.vibe}
+                title={st.promptHint}
                 className={`py-2 px-2 min-h-[38px] rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer border active:scale-[0.98] ${
                   active
                     ? 'bg-[#E8A054] text-[#0C0C0E] border-[#E8A054] shadow-sm shadow-[#E8A054]/20'
@@ -208,6 +218,9 @@ export function FriendSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">
+          {(FRIEND_STYLES.find((s) => s.id === friendStyle) || FRIEND_STYLES[0]).promptHint}
+        </p>
       </div>
 
       {/* Section tabs */}
@@ -297,13 +310,25 @@ export function FriendSuite({
                   {funResult}
                 </p>
               )}
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex items-center flex-wrap gap-3.5 pt-1">
                 <button
                   type="button"
                   onClick={() => onSpeakText(funResult)}
                   className="text-xs text-[#E8A054] hover:underline inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Volume2 className="w-3.5 h-3.5" /> Hear it
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(funResult).catch(() => {});
+                    setFunCopied(true);
+                    window.setTimeout(() => setFunCopied(false), 1600);
+                  }}
+                  className="text-xs text-[#B4ADA1] hover:text-[#F5F2EC] inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {funCopied ? <Check className="w-3.5 h-3.5 text-[#E8A054]" /> : <Copy className="w-3.5 h-3.5" />}
+                  {funCopied ? 'Copied' : 'Copy'}
                 </button>
                 <button
                   type="button"
@@ -424,6 +449,8 @@ export function FriendSuite({
               </div>
             </div>
           </div>
+
+          <SoundscapeMixerPanel onOpenBedtimeRadio={onOpenBedtimeRadio} />
         </div>
       )}
 

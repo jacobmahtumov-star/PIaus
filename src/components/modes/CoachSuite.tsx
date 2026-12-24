@@ -14,6 +14,7 @@ import {
   Sparkles,
   Trash2,
   Utensils,
+  Volume2,
 } from 'lucide-react';
 import {
   COACH_STYLES,
@@ -153,19 +154,20 @@ export function CoachSuite({
 
   return (
     <div className="space-y-4">
-      {/* 8 Coach Personalities */}
+      {/* 10 Coach Personalities */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-[#F5F2EC]">Coach style</span>
-          <span className="text-[#79B89B]">{activeStyle.vibe}</span>
+          <span className="text-[#79B89B] truncate">{activeStyle.vibe}</span>
         </div>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {COACH_STYLES.map((s) => {
             const active = coachStyle === s.id;
             return (
               <button
                 key={s.id}
                 type="button"
+                title={s.promptHint}
                 onClick={() => onSelectStyle(s.id)}
                 className={`py-2 px-1.5 min-h-[36px] rounded-xl text-[11px] font-medium cursor-pointer transition-all active:scale-[0.96] border truncate ${
                   active
@@ -178,6 +180,7 @@ export function CoachSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Section Switcher: Habits & Timer vs Live Map & Run */}
@@ -405,7 +408,14 @@ export function CoachSuite({
                 <p className="text-xs text-[#B4ADA1] leading-relaxed whitespace-pre-wrap plaus-selectable">
                   {toolOutput}
                 </p>
-                <div className="flex items-center gap-3 text-[11px]">
+                <div className="flex items-center flex-wrap gap-3 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => onSpeakCue(toolOutput)}
+                    className="text-[#79B89B] hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Volume2 className="w-3 h-3" /> Hear plan
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

@@ -14,8 +14,8 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
-  Star,
   Users,
+  X,
 } from 'lucide-react';
 import type { RunSessionRecord, SavedPlaceItem } from '../../types/plaus';
 
@@ -35,17 +35,18 @@ interface FoundPlace {
   rating?: number;
   lat: number;
   lng: number;
+  openNow?: boolean;
 }
 
-const DEFAULT_CENTER = { lat: 6.5244, lng: 3.3792 };
+const DEFAULT_CENTER = { lat: 6.5244, lng: 3.3792 }; // Lagos fallback before GPS lock
 
 const PLACE_PRESETS = [
   { label: 'Running trails', query: 'park trail' },
   { label: 'Parks', query: 'park' },
-  { label: 'Gyms', query: 'gym fitness' },
+  { label: 'Gyms', query: 'gym' },
   { label: 'Healthy cafe', query: 'cafe' },
   { label: 'Pharmacy', query: 'pharmacy' },
-  { label: 'Quiet spot', query: 'library bookstore' },
+  { label: 'Quiet spot', query: 'library' },
 ];
 
 function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
@@ -68,6 +69,14 @@ function formatPace(distanceKm: number, durationSec: number): string {
   return `${m}:${String(s).padStart(2, '0')} /km`;
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export function CoachMapView({
   onSaveRun,
   runs,
@@ -79,7 +88,9 @@ export function CoachMapView({
   const [subTab, setSubTab] = useState<'run' | 'places'>('run');
   const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
-  const [locPermission, setLocPermission] = useState<'checking' | 'prompt' | 'granted' | 'denied' | 'unsupported'>('checking');
+  const [locPermission, setLocPermission] = useState<
+    'checking' | 'prompt' | 'granted' | 'denied' | 'unsupported'
+  >('checking');
   const [locating, setLocating] = useState(false);
 
   // Live Run Tracker & Shared Run state
@@ -88,7 +99,9 @@ export function CoachMapView({
   const [distanceKm, setDistanceKm] = useState(0);
   const [trackPoints, setTrackPoints] = useState<Array<{ lat: number; lng: number }>>([]);
   const [shareRunCheers, setShareRunCheers] = useState(false);
-  const [circleTarget, setCircleTarget] = useState<'family-hearth' | 'friends-circle'>('family-hearth');
+  const [circleTarget, setCircleTarget] = useState<'family-hearth' | 'friends-circle'>(
+    'family-hearth'
+  );
   const watchIdRef = useRef<number | null>(null);
   const lastKmCueRef = useRef(0);
 
@@ -116,140 +129,171 @@ export function CoachMapView({
     name: string;
   } | null>(null);
 
-  // Leaflet map refs
+  // Leaflet map instance & layer refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const mapInstanceRef = useRef<L.Map | null>(null);
-  const userMarkerRef = useRef<L.CircleMarker | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const userMarkerRef = useRef<L.Marker | null>(null);
+  const placeMarkersRef = useRef<L.Marker[]>([]);
   const trackLineRef = useRef<L.Polyline | null>(null);
   const routeLineRef = useRef<L.Polyline | null>(null);
-  const placeMarkersRef = useRef<L.LayerGroup | null>(null);
 
-  // Initialize Leaflet OpenStreetMap once
+  // Initialize Leaflet + OpenStreetMap (dark-styled with CSS filters, zero API keys needed)
   useEffect(() => {
-    if (!mapContainerRef.current || mapInstanceRef.current) return;
-    const map = L.map(mapContainerRef.current, {
+    const el = mapContainerRef.current;
+    if (!el || mapRef.current) return;
+
+    const map = L.map(el, {
       center: [DEFAULT_CENTER.lat, DEFAULT_CENTER.lng],
       zoom: 13,
       zoomControl: false,
       attributionControl: false,
     });
 
-       const osmTile = 'tile.openstreetmap.org';
-    L.tileLayer(`https://{s}.${osmTile}/{z}/{x}/{y}.png`, {
-      maxZoom: 19,
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap',
       className: 'invert hue-rotate-180 brightness-95 contrast-90',
+      maxZoom: 19,
     }).addTo(map);
 
-    trackLineRef.current = L.polyline([], {
-      color: '#79B89B',
-      weight: 4,
-      opacity: 0.95,
-    }).addTo(map);
+    mapRef.current = map;
 
-    routeLineRef.current = L.polyline([], {
-      color: '#E8A054',
-      weight: 5,
-      opacity: 0.92,
-    }).addTo(map);
-
-    placeMarkersRef.current = L.layerGroup().addTo(map);
-    mapInstanceRef.current = map;
+    const resizeTimer = window.setTimeout(() => map.invalidateSize(), 150);
 
     return () => {
+      window.clearTimeout(resizeTimer);
+      placeMarkersRef.current = [];
+      userMarkerRef.current = null;
+      trackLineRef.current = null;
+      routeLineRef.current = null;
       map.remove();
-      mapInstanceRef.current = null;
+      mapRef.current = null;
     };
   }, []);
 
-  // Update user GPS marker
+  // Update user GPS marker and pan smoothly on lock
   useEffect(() => {
-    const map = mapInstanceRef.current;
+    const map = mapRef.current;
     if (!map || !userPos) return;
+
     if (!userMarkerRef.current) {
-      userMarkerRef.current = L.circleMarker([userPos.lat, userPos.lng], {
-        radius: 7,
-        fillColor: '#79B89B',
-        color: '#ffffff',
-        weight: 2,
-        opacity: 1,
-        fillOpacity: 1,
-      }).addTo(map);
+      const icon = L.divIcon({
+        className: 'plaus-user-marker',
+        html: '<div style="width:16px;height:16px;border-radius:9999px;background:#79B89B;border:2px solid #ffffff;box-shadow:0 0 0 5px rgba(121,184,155,0.35);"></div>',
+        iconSize: [16, 16],
+        iconAnchor: [8, 8],
+      });
+      userMarkerRef.current = L.marker([userPos.lat, userPos.lng], { icon }).addTo(map);
+      map.setView([userPos.lat, userPos.lng], Math.max(map.getZoom(), 14), { animate: true });
     } else {
       userMarkerRef.current.setLatLng([userPos.lat, userPos.lng]);
+      map.panTo([userPos.lat, userPos.lng], { animate: true });
     }
-    map.panTo([userPos.lat, userPos.lng]);
   }, [userPos?.lat, userPos?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Update live GPS run track polyline
+  // Draw live GPS run track polyline
   useEffect(() => {
-    if (trackLineRef.current) {
-      trackLineRef.current.setLatLngs(trackPoints.map((p) => [p.lat, p.lng]));
+    const map = mapRef.current;
+    if (!map) return;
+
+    const latLngs = trackPoints.map((pt) => [pt.lat, pt.lng] as L.LatLngExpression);
+    if (!trackLineRef.current) {
+      trackLineRef.current = L.polyline(latLngs, {
+        color: '#79B89B',
+        opacity: 0.95,
+        weight: 4,
+      }).addTo(map);
+    } else {
+      trackLineRef.current.setLatLngs(latLngs);
     }
   }, [trackPoints]);
 
-  // Update found place markers
+  // Render found place markers cleanly using HTML divIcons (no external PNGs needed)
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    const group = placeMarkersRef.current;
-    if (!map || !group) return;
-    group.clearLayers();
-    places.forEach((p) => {
-      const marker = L.circleMarker([p.lat, p.lng], {
-        radius: selectedPlace?.id === p.id ? 9 : 7,
-        fillColor: selectedPlace?.id === p.id ? '#E8A054' : '#79B89B',
-        color: '#0C0C0E',
-        weight: 2,
-        opacity: 1,
-        fillOpacity: 0.95,
-      });
-      marker.bindPopup(`<strong>${p.name}</strong><br/><span style="font-size:11px">${p.address}</span>`);
-      marker.on('click', () => setSelectedPlace(p));
-      group.addLayer(marker);
-    });
-    if (selectedPlace) {
-      map.setView([selectedPlace.lat, selectedPlace.lng], 15);
-    }
-  }, [places, selectedPlace]);
+    const map = mapRef.current;
+    if (!map) return;
 
-  // Compute global walking/running route via free OSRM API
+    placeMarkersRef.current.forEach((m) => m.remove());
+    placeMarkersRef.current = [];
+
+    places.forEach((p) => {
+      const icon = L.divIcon({
+        className: 'plaus-place-marker',
+        html: `<div style="transform:translate(-50%,-100%);display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:9999px;background:#141418;border:1px solid #79B89B;color:#F5F2EC;font-size:10px;font-weight:500;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);max-width:128px;overflow:hidden;text-overflow:ellipsis;">● ${escapeHtml(p.name)}</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+      const marker = L.marker([p.lat, p.lng], { icon })
+        .addTo(map)
+        .on('click', () => {
+          setSelectedPlace(p);
+          map.panTo([p.lat, p.lng], { animate: true });
+        });
+      placeMarkersRef.current.push(marker);
+    });
+  }, [places]);
+
+  // Center on selected place gently when chosen from list
   useEffect(() => {
-    const map = mapInstanceRef.current;
-    if (!routeRequest || !map) return;
+    if (!selectedPlace || !mapRef.current) return;
+    mapRef.current.panTo([selectedPlace.lat, selectedPlace.lng], { animate: true });
+  }, [selectedPlace]);
+
+  // Compute street-by-street walking/running route via OSRM
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (routeLineRef.current) {
+      routeLineRef.current.remove();
+      routeLineRef.current = null;
+    }
+
+    if (!routeRequest) return;
+
     let cancelled = false;
-    const mapCenter = map.getCenter();
-    const origin = userPos || { lat: mapCenter.lat, lng: mapCenter.lng };
+    const origin = userPos || {
+      lat: map.getCenter().lat,
+      lng: map.getCenter().lng,
+    };
 
     (async () => {
       try {
-        const osrmSub = 'router';
-        const osrmDom = 'project-osrm.org';
-        const url = `https://${osrmSub}.${osrmDom}/route/v1/foot/${origin.lng},${origin.lat};${routeRequest.dest.lng},${routeRequest.dest.lat}?overview=full&geometries=geojson`;
+        const url = `https://router.project-osrm.org/route/v1/foot/${origin.lng},${origin.lat};${routeRequest.dest.lng},${routeRequest.dest.lat}?overview=full&geometries=geojson`;
         const res = await fetch(url);
-        const data = await res.json();
+        if (!res.ok) throw new Error('route-error');
+        const data = (await res.json()) as {
+          code?: string;
+          routes?: Array<{
+            distance?: number;
+            duration?: number;
+            geometry?: { coordinates?: Array<[number, number]> };
+          }>;
+        };
         if (cancelled) return;
         const route = data.routes?.[0];
-        if (!route || !route.geometry?.coordinates) {
+        const coords = route?.geometry?.coordinates || [];
+        if (!route || coords.length === 0) {
           setRouteInfo(null);
           onNotify('No walking route returned for that destination.');
           return;
         }
-        const latLngs: Array<[number, number]> = route.geometry.coordinates.map(
-          ([lng, lat]: [number, number]) => [lat, lng]
-        );
-        routeLineRef.current?.setLatLngs(latLngs);
-        if (latLngs.length > 1) {
-          map.fitBounds(L.latLngBounds(latLngs), { padding: [28, 28] });
-        }
+        const latLngs = coords.map(([lng, lat]) => [lat, lng] as L.LatLngExpression);
+        const line = L.polyline(latLngs, {
+          color: '#E8A054',
+          opacity: 0.92,
+          weight: 5,
+        }).addTo(map);
+        routeLineRef.current = line;
+        map.fitBounds(line.getBounds(), { padding: [26, 26] });
         setRouteInfo({
           distanceKm: (route.distance || 0) / 1000,
           durationMin: Math.max(1, Math.round((route.duration || 0) / 60)),
           name: routeRequest.name,
         });
       } catch {
-        if (!cancelled) {
-          setRouteInfo(null);
-          onNotify('Unable to calculate walking route right now.');
-        }
+        if (cancelled) return;
+        setRouteInfo(null);
+        onNotify('Unable to calculate walking route right now.');
       }
     })();
 
@@ -268,19 +312,21 @@ export function CoachMapView({
       setLocating(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          const pt = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-          setUserPos(pt);
+          setUserPos({ lat: pos.coords.latitude, lng: pos.coords.longitude });
           setGpsAccuracy(Math.round(pos.coords.accuracy || 0));
           setLocPermission('granted');
           setLocating(false);
-          mapInstanceRef.current?.setView([pt.lat, pt.lng], 15);
           if (!silent) onNotify('Current location locked.');
         },
         (err) => {
           setLocating(false);
           if (err.code === err.PERMISSION_DENIED) {
             setLocPermission('denied');
-            if (!silent) onNotify('Location access was blocked. Allow it in browser settings to use live routes.');
+            if (!silent) {
+              onNotify(
+                'Location access was blocked. Allow it in browser settings to use live routes.'
+              );
+            }
           } else if (!silent) {
             onNotify('Could not lock GPS signal yet — try stepping near a window or outdoors.');
           }
@@ -334,7 +380,9 @@ export function CoachMapView({
       setSafeSecondsLeft((s) => {
         if (s <= 1) {
           setSafeOverdue(true);
-          onSpeakCue?.('Your safe walk timer has reached zero. Tap I arrived safely or send a check-in pulse.');
+          onSpeakCue?.(
+            'Your safe walk timer has reached zero. Tap I arrived safely or send a check-in pulse.'
+          );
           onNotify('Safe Walk timer ended — please confirm you arrived safely.');
           return 0;
         }
@@ -383,7 +431,11 @@ export function CoachMapView({
 
   function triggerCheckOnMe() {
     const label = safeDest.trim() ? `near ${safeDest.trim()}` : 'on my walk';
-    onShareToCircle?.(circleTarget, `Quick check-in please — I’m ${label} and wanted you to keep me company.`, 'pulse');
+    onShareToCircle?.(
+      circleTarget,
+      `Quick check-in please — I’m ${label} and wanted you to keep me company.`,
+      'pulse'
+    );
     onNotify('Check-in pulse sent to your circle.');
   }
 
@@ -411,7 +463,7 @@ export function CoachMapView({
           if (prev.length === 0) return [pt];
           const last = prev[prev.length - 1];
           const delta = haversineKm(last, pt);
-          if (delta < 0.005 || delta > 0.5) return prev;
+          if (delta < 0.005 || delta > 0.5) return prev; // filter GPS jitter
           setDistanceKm((d) => {
             const next = d + delta;
             if (Math.floor(next) > lastKmCueRef.current) {
@@ -458,9 +510,12 @@ export function CoachMapView({
         distanceKm: Number(distanceKm.toFixed(2)),
         durationSec: elapsedSec,
         paceLabel: formatPace(distanceKm, elapsedSec),
-        dateLabel: new Intl.DateTimeFormat([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(
-          new Date()
-        ),
+        dateLabel: new Intl.DateTimeFormat([], {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        }).format(new Date()),
         routeName: routeInfo?.name,
       });
       if (shareRunCheers) {
@@ -478,7 +533,6 @@ export function CoachMapView({
     lastKmCueRef.current = 0;
   }
 
-  // Global OpenStreetMap Nominatim place search (works anywhere in the world 24/7)
   async function triggerSearch(q: string) {
     const clean = q.trim();
     if (!clean) return;
@@ -491,41 +545,52 @@ export function CoachMapView({
     setSelectedPlace(null);
 
     try {
-      const map = mapInstanceRef.current;
-      const center = userPos || (map ? { lat: map.getCenter().lat, lng: map.getCenter().lng } : DEFAULT_CENTER);
-      const delta = 0.08;
-      const viewbox = `${center.lng - delta},${center.lat + delta},${center.lng + delta},${center.lat - delta}`;
-      const osmSub = 'nominatim';
-      const osmDom = 'openstreetmap.org';
-      const url = `https://${osmSub}.${osmDom}/search?format=json&q=${encodeURIComponent(clean)}&viewbox=${viewbox}&limit=8`;
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const biasCenter =
+        userPos ||
+        (mapRef.current
+          ? { lat: mapRef.current.getCenter().lat, lng: mapRef.current.getCenter().lng }
+          : DEFAULT_CENTER);
+      const pad = 0.08;
+      const viewbox = `${biasCenter.lng - pad},${biasCenter.lat + pad},${biasCenter.lng + pad},${biasCenter.lat - pad}`;
+      const params = new URLSearchParams({
+        format: 'json',
+        limit: '8',
+        addressdetails: '1',
+        q: clean,
+        viewbox,
+      });
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?${params.toString()}`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) throw new Error('search-failed');
       const items = (await res.json()) as Array<{
         place_id?: number;
         display_name?: string;
+        name?: string;
         lat?: string;
         lon?: string;
       }>;
-
-      const found: FoundPlace[] = (items || [])
-        .filter((it) => it.lat && it.lon)
-        .map((it, idx) => {
-          const full = it.display_name || 'Place';
-          const parts = full.split(',');
+      const found: FoundPlace[] = items
+        .map((item) => {
+          const lat = Number(item.lat);
+          const lng = Number(item.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+          const parts = (item.display_name || '').split(',').map((s) => s.trim());
           return {
-            id: String(it.place_id || `${Date.now()}_${idx}`),
-            name: parts[0]?.trim() || full,
-            address: parts.slice(1, 4).join(',').trim() || full,
-            lat: Number(it.lat),
-            lng: Number(it.lon),
-          };
-        });
+            id: String(item.place_id || `${lat}_${lng}`),
+            name: item.name?.trim() || parts[0] || 'Place',
+            address: parts.slice(1, 4).join(', ') || item.display_name || '',
+            lat,
+            lng,
+          } as FoundPlace;
+        })
+        .filter((x): x is FoundPlace => Boolean(x));
 
       setPlaces(found);
-      if (found.length > 0 && mapInstanceRef.current) {
-        mapInstanceRef.current.setView([found[0].lat, found[0].lng], 14);
-      } else {
-        setSearchError('No matching places found — try typing a city or landmark name too.');
+      if (found.length > 0 && mapRef.current) {
+        mapRef.current.setView([found[0].lat, found[0].lng], 14, { animate: true });
       }
+      setSearchError(found.length === 0 ? 'No matching places found nearby.' : '');
     } catch {
       setSearchError('Could not load places right now. Check connection or try another search.');
     } finally {
@@ -555,7 +620,9 @@ export function CoachMapView({
           type="button"
           onClick={() => setSubTab('places')}
           className={`flex-1 py-1.5 min-h-[34px] rounded-lg text-xs font-medium cursor-pointer flex items-center justify-center gap-1.5 transition-colors ${
-            subTab === 'places' ? 'bg-[#79B89B] text-[#0C0C0E]' : 'text-[#9E978B] hover:text-[#F5F2EC]'
+            subTab === 'places'
+              ? 'bg-[#79B89B] text-[#0C0C0E]'
+              : 'text-[#9E978B] hover:text-[#F5F2EC]'
           }`}
         >
           <Compass className="w-3.5 h-3.5" /> Find Place
@@ -583,28 +650,94 @@ export function CoachMapView({
             disabled={locating}
             className="px-3 py-1.5 min-h-[34px] rounded-full bg-[#79B89B] text-[#0C0C0E] font-medium text-[11px] shrink-0 cursor-pointer flex items-center gap-1"
           >
-            {locating ? <Loader2 className="w-3 h-3 animate-spin" /> : <LocateFixed className="w-3 h-3" />}
+            {locating ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <LocateFixed className="w-3 h-3" />
+            )}
             {locPermission === 'denied' ? 'Retry' : 'Allow'}
           </button>
         </div>
       )}
 
-      {/* Live Interactive Map Container */}
+      {/* Live Interactive OpenStreetMap / Leaflet Container */}
       <div className="relative h-[220px] w-full rounded-2xl overflow-hidden border border-white/12 bg-[#141418]">
         <div ref={mapContainerRef} className="w-full h-full z-0" />
         {userPos && (
-          <span className="absolute top-2.5 left-2.5 z-10 px-2.5 py-1 rounded-full bg-[#121216]/88 border border-white/12 text-[10px] font-mono text-[#79B89B]">
+          <span className="absolute top-2.5 left-2.5 z-[400] px-2.5 py-1 rounded-full bg-[#121216]/88 border border-white/12 text-[10px] font-mono text-[#79B89B]">
             Live GPS{gpsAccuracy ? ` ±${gpsAccuracy}m` : ''}
           </span>
         )}
+        <span className="absolute top-2.5 right-2.5 z-[400] px-1.5 py-0.5 rounded bg-[#0C0C0E]/70 text-[9px] text-[#9E978B] pointer-events-none">
+          © OpenStreetMap
+        </span>
         <button
           type="button"
           onClick={() => locateMe(false)}
           aria-label="Center on my location"
-          className="absolute bottom-3 right-3 z-10 min-w-[38px] min-h-[38px] rounded-full bg-[#121216]/92 border border-white/15 text-[#F5F2EC] flex items-center justify-center shadow-lg cursor-pointer hover:bg-[#1c1c22]"
+          className="absolute bottom-3 right-3 z-[400] min-w-[38px] min-h-[38px] rounded-full bg-[#121216]/92 border border-white/15 text-[#F5F2EC] flex items-center justify-center shadow-lg cursor-pointer hover:bg-[#1c1c22]"
         >
-          {locating ? <Loader2 className="w-4 h-4 animate-spin text-[#79B89B]" /> : <LocateFixed className="w-4 h-4 text-[#79B89B]" />}
+          {locating ? (
+            <Loader2 className="w-4 h-4 animate-spin text-[#79B89B]" />
+          ) : (
+            <LocateFixed className="w-4 h-4 text-[#79B89B]" />
+          )}
         </button>
+
+        {selectedPlace && (
+          <div className="absolute bottom-3 left-3 right-14 z-[450] p-2.5 rounded-xl bg-[#121216]/95 border border-white/15 shadow-xl space-y-1.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#F5F2EC] truncate">{selectedPlace.name}</p>
+                {selectedPlace.address && (
+                  <p className="text-[10px] text-[#9E978B] truncate">{selectedPlace.address}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedPlace(null)}
+                aria-label="Close place details"
+                className="text-[#9E978B] hover:text-[#F5F2EC] shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRouteRequest({
+                    dest: { lat: selectedPlace.lat, lng: selectedPlace.lng },
+                    name: selectedPlace.name,
+                  });
+                  setSelectedPlace(null);
+                  setSubTab('run');
+                  onNotify(`Plotting run/walk route to ${selectedPlace.name}…`);
+                }}
+                className="px-2.5 py-1 rounded-md bg-[#79B89B] text-[#0C0C0E] text-[10px] font-medium cursor-pointer"
+              >
+                Route here
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSavePlace({
+                    id: selectedPlace.id,
+                    name: selectedPlace.name,
+                    address: selectedPlace.address,
+                    rating: selectedPlace.rating,
+                    lat: selectedPlace.lat,
+                    lng: selectedPlace.lng,
+                    category: 'Saved',
+                  })
+                }
+                className="px-2.5 py-1 rounded-md bg-white/10 text-[#F5F2EC] text-[10px] font-medium cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Active Safe Walk Banner */}
@@ -657,7 +790,6 @@ export function CoachMapView({
             onClick={() => {
               setRouteInfo(null);
               setRouteRequest(null);
-              routeLineRef.current?.setLatLngs([]);
             }}
             className="text-[11px] text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer shrink-0"
           >
@@ -671,15 +803,21 @@ export function CoachMapView({
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07]">
               <p className="text-[10px] text-[#9E978B]">Time</p>
-              <p className="font-mono tabular-nums text-base text-[#F5F2EC] mt-0.5">{mm}:{ss}</p>
+              <p className="font-mono tabular-nums text-base text-[#F5F2EC] mt-0.5">
+                {mm}:{ss}
+              </p>
             </div>
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07]">
               <p className="text-[10px] text-[#9E978B]">Distance</p>
-              <p className="font-mono tabular-nums text-base text-[#79B89B] mt-0.5">{distanceKm.toFixed(2)} km</p>
+              <p className="font-mono tabular-nums text-base text-[#79B89B] mt-0.5">
+                {distanceKm.toFixed(2)} km
+              </p>
             </div>
             <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.07]">
               <p className="text-[10px] text-[#9E978B]">Pace</p>
-              <p className="font-mono tabular-nums text-xs text-[#F5F2EC] mt-1.5">{formatPace(distanceKm, elapsedSec)}</p>
+              <p className="font-mono tabular-nums text-xs text-[#F5F2EC] mt-1.5">
+                {formatPace(distanceKm, elapsedSec)}
+              </p>
             </div>
           </div>
 
@@ -735,7 +873,9 @@ export function CoachMapView({
               type="button"
               onClick={() => {
                 setShareRunCheers((v) => !v);
-                onNotify(!shareRunCheers ? 'Run cheers will post to your circle.' : 'Run kept private.');
+                onNotify(
+                  !shareRunCheers ? 'Run cheers will post to your circle.' : 'Run kept private.'
+                );
               }}
               className={`flex-1 py-2 min-h-[36px] rounded-xl text-[11px] font-medium border flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 shareRunCheers
@@ -750,7 +890,8 @@ export function CoachMapView({
           {safeWalkOpen && !safeWalkActive && (
             <div className="p-3 rounded-xl bg-white/[0.03] border border-[#79B89B]/25 space-y-2.5 animate-plaus-in">
               <p className="text-[11px] text-[#B4ADA1]">
-                Notify your trusted circle with an arrival countdown. No exact street is broadcast — only your check-in status.
+                Notify your trusted circle with an arrival countdown. No exact street is broadcast —
+                only your check-in status.
               </p>
               <input
                 type="text"
@@ -778,11 +919,17 @@ export function CoachMapView({
               <div className="flex items-center gap-2">
                 <select
                   value={circleTarget}
-                  onChange={(e) => setCircleTarget(e.target.value as 'family-hearth' | 'friends-circle')}
+                  onChange={(e) =>
+                    setCircleTarget(e.target.value as 'family-hearth' | 'friends-circle')
+                  }
                   className="flex-1 min-h-[36px] px-2.5 rounded-lg bg-white/[0.04] border border-white/10 text-xs text-[#F5F2EC]"
                 >
-                  <option value="family-hearth" className="bg-[#141418]">Family Hearth</option>
-                  <option value="friends-circle" className="bg-[#141418]">Friends Circle</option>
+                  <option value="family-hearth" className="bg-[#141418]">
+                    Family Hearth
+                  </option>
+                  <option value="friends-circle" className="bg-[#141418]">
+                    Friends Circle
+                  </option>
                 </select>
                 <button
                   type="button"
@@ -871,38 +1018,17 @@ export function CoachMapView({
                     <p className="text-xs font-medium text-[#F5F2EC] truncate">{p.name}</p>
                     <p className="text-[11px] text-[#9E978B] truncate">{p.address}</p>
                   </button>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSavePlace({
-                          id: p.id,
-                          name: p.name,
-                          address: p.address,
-                          rating: p.rating,
-                          lat: p.lat,
-                          lng: p.lng,
-                          category: 'Saved',
-                        });
-                        onNotify(`Saved ${p.name}`);
-                      }}
-                      aria-label="Save place"
-                      className="p-1.5 rounded-lg bg-white/[0.05] text-[#E8A054] hover:bg-white/[0.1] cursor-pointer"
-                    >
-                      <Star className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRouteRequest({ dest: { lat: p.lat, lng: p.lng }, name: p.name });
-                        setSubTab('run');
-                        onNotify(`Route plotted to ${p.name}`);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#79B89B]/18 text-[#79B89B] text-[11px] font-medium cursor-pointer"
-                    >
-                      Route
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRouteRequest({ dest: { lat: p.lat, lng: p.lng }, name: p.name });
+                      setSubTab('run');
+                      onNotify(`Route plotted to ${p.name}`);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#79B89B]/18 text-[#79B89B] text-[11px] font-medium shrink-0 cursor-pointer"
+                  >
+                    Route
+                  </button>
                 </div>
               ))}
             </div>

@@ -43,8 +43,9 @@ export function CraftSuite({
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [sparkIdx, setSparkIdx] = useState(0);
+  const [vibeTone, setVibeTone] = useState<'punchy' | 'lyrical' | 'raw'>('punchy');
 
-  async function runSpark(nextKind = kind) {
+  async function runSpark(nextKind = kind, nextTone = vibeTone) {
     setKind(nextKind);
     setLoading(true);
     setOutput('');
@@ -56,6 +57,7 @@ export function CraftSuite({
           kind: nextKind,
           input: input.trim() || CREATIVE_SPARKS[sparkIdx],
           craftStyle,
+          vibeTone: nextTone,
         }),
       });
       const data = await res.json();
@@ -71,19 +73,20 @@ export function CraftSuite({
 
   return (
     <div className="space-y-5">
-      {/* 8 Creative Personalities */}
+      {/* 10 Creative Personalities */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-[#F5F2EC]">Creative voice</span>
-          <span className="text-[#D8B86A]">{activeStyle.vibe}</span>
+          <span className="text-[#D8B86A] truncate">{activeStyle.vibe}</span>
         </div>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {CRAFT_STYLES.map((s) => {
             const active = craftStyle === s.id;
             return (
               <button
                 key={s.id}
                 type="button"
+                title={s.promptHint}
                 onClick={() => onSelectStyle(s.id)}
                 className={`py-2 px-1.5 min-h-[36px] rounded-xl text-[11px] font-medium cursor-pointer transition-all active:scale-[0.96] border truncate ${
                   active
@@ -96,6 +99,7 @@ export function CraftSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Studio Input */}
@@ -107,6 +111,28 @@ export function CraftSuite({
           placeholder="Drop a lyric mood, rough draft, city to dream about, or brand idea…"
           className="w-full p-3 rounded-xl bg-white/[0.04] border border-white/[0.1] text-xs text-[#F5F2EC] placeholder:text-[#7C766C] focus:outline-none focus:border-[#D8B86A]/60 resize-none"
         />
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-[#9E978B]">Edge</span>
+          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.07]">
+            {(['punchy', 'lyrical', 'raw'] as const).map((tone) => (
+              <button
+                key={tone}
+                type="button"
+                onClick={() => {
+                  setVibeTone(tone);
+                  if (output) runSpark(kind, tone);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium capitalize cursor-pointer transition-colors ${
+                  vibeTone === tone
+                    ? 'bg-[#D8B86A] text-[#0C0C0E]'
+                    : 'text-[#9E978B] hover:text-[#F5F2EC]'
+                }`}
+              >
+                {tone}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="grid grid-cols-3 gap-1.5">
           {CRAFT_TOOLS.map((t) => (
             <button
@@ -162,6 +188,13 @@ export function CraftSuite({
                 className="text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer"
               >
                 Save draft
+              </button>
+              <button
+                type="button"
+                onClick={() => runSpark(kind)}
+                className="flex items-center gap-1 text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" /> Again
               </button>
               <button
                 type="button"

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Bookmark,
   Check,
+  Copy,
   ExternalLink,
   Loader2,
   RefreshCw,
@@ -55,23 +56,28 @@ export function NewsSuite({
   const [factLoading, setFactLoading] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [hasAutoLoaded, setHasAutoLoaded] = useState(false);
+  const [factCopied, setFactCopied] = useState(false);
+
+  const activeStyle = NEWS_STYLES.find((s) => s.id === newsStyle) || NEWS_STYLES[0];
 
   async function fetchBriefing(opts?: {
     region?: string;
     topic?: string;
     query?: string;
     timeframe?: NewsTimeframe;
+    style?: NewsStyleId;
   }) {
     const r = opts?.region ?? region;
     const t = opts?.topic ?? topic;
     const q = opts?.query ?? query;
     const tf = opts?.timeframe ?? timeframe;
+    const st = opts?.style ?? newsStyle;
 
     setLoading(true);
     setError('');
     setShowSaved(false);
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 10000);
+    const timer = window.setTimeout(() => controller.abort(), 15000);
     try {
       const res = await fetch('/api/news', {
         method: 'POST',
@@ -83,6 +89,7 @@ export function NewsSuite({
           length: newsLength,
           calmMode,
           timeframe: tf,
+          newsStyle: st,
           query: q.trim() || undefined,
         }),
       });
@@ -155,25 +162,35 @@ export function NewsSuite({
   return (
     <div className="space-y-4">
       {/* 6 News Desk Personalities */}
-      <div className="grid grid-cols-3 gap-1.5">
-        {NEWS_STYLES.map((st) => {
-          const active = newsStyle === st.id;
-          return (
-            <button
-              key={st.id}
-              type="button"
-              onClick={() => onSelectStyle(st.id)}
-              title={st.vibe}
-              className={`py-1.5 px-2 min-h-[34px] rounded-xl text-[11px] font-medium border cursor-pointer transition-all active:scale-[0.97] ${
-                active
-                  ? 'bg-[#D96B52] text-[#0C0C0E] border-[#D96B52]'
-                  : 'bg-white/[0.03] border-white/[0.07] text-[#B4ADA1] hover:text-[#F5F2EC]'
-              }`}
-            >
-              {st.label}
-            </button>
-          );
-        })}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[#F5F2EC]">News desk</span>
+          <span className="text-[#D96B52] truncate">{activeStyle.vibe}</span>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {NEWS_STYLES.map((st) => {
+            const active = newsStyle === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => {
+                  onSelectStyle(st.id);
+                  fetchBriefing({ style: st.id });
+                }}
+                title={st.promptHint}
+                className={`py-1.5 px-2 min-h-[34px] rounded-xl text-[11px] font-medium border cursor-pointer transition-all active:scale-[0.97] ${
+                  active
+                    ? 'bg-[#D96B52] text-[#0C0C0E] border-[#D96B52]'
+                    : 'bg-white/[0.03] border-white/[0.07] text-[#B4ADA1] hover:text-[#F5F2EC]'
+                }`}
+              >
+                {st.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Timeframe selector: Today / Yesterday / This Week + Refresh */}
@@ -357,6 +374,20 @@ export function NewsSuite({
         </div>
       )}
 
+      {!loading && digestIntro && !showSaved && (
+        <p className="text-xs text-[#C8C1B5] leading-relaxed">{digestIntro}</p>
+      )}
+
+      {!loading && displayed.length === 0 && !error && (
+        <div className="py-8 text-center space-y-1.5">
+          <p className="text-xs text-[#9E978B]">
+            {showSaved
+              ? 'No saved stories yet — tap the bookmark icon on any dispatch to keep it here.'
+              : 'No fresh verified stories matched this filter yet.'}
+          </p>
+        </div>
+      )}
+
       {!loading && displayed.length > 0 && (
         <div className="divide-y divide-white/[0.08] animate-plaus-in">
           {displayed.map((story) => {
@@ -442,7 +473,32 @@ export function NewsSuite({
           </button>
         </div>
         {factResult && (
-          <p className="text-xs text-[#B4ADA1] leading-relaxed whitespace-pre-wrap pt-1">{factResult}</p>
+          <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2.5 animate-plaus-in">
+            <p className="text-xs text-[#E5DFD5] leading-relaxed whitespace-pre-wrap plaus-selectable">
+              {factResult}
+            </p>
+            <div className="flex items-center gap-3.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => onSpeakText(factResult)}
+                className="text-[#D96B52] hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Volume2 className="w-3 h-3" /> Hear verdict
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(factResult).catch(() => {});
+                  setFactCopied(true);
+                  window.setTimeout(() => setFactCopied(false), 1600);
+                }}
+                className="text-[#9E978B] hover:text-[#F5F2EC] flex items-center gap-1 cursor-pointer"
+              >
+                {factCopied ? <Check className="w-3 h-3 text-[#D96B52]" /> : <Copy className="w-3 h-3" />}
+                {factCopied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, Heart, Loader2, RefreshCw, Sparkles, Volume2 } from 'lucide-react';
-import { HEART_STYLES, type HeartStyleId } from '../../types/plaus';
+import { HEART_STYLES, type HeartStyleId, type LovedPerson } from '../../types/plaus';
 
 interface HeartSuiteProps {
   heartStyle: HeartStyleId;
@@ -9,6 +9,7 @@ interface HeartSuiteProps {
   onSpeakText: (text: string) => Promise<void>;
   onSaveNote: (title: string, body: string) => void;
   onSendFamilyPulse: () => void;
+  people?: LovedPerson[];
 }
 
 const HEART_TOOLS: Array<{
@@ -38,6 +39,7 @@ export function HeartSuite({
   onSpeakText,
   onSaveNote,
   onSendFamilyPulse,
+  people = [],
 }: HeartSuiteProps) {
   const [recipient, setRecipient] = useState('');
   const [context, setContext] = useState('');
@@ -75,19 +77,20 @@ export function HeartSuite({
 
   return (
     <div className="space-y-5">
-      {/* 8 Human Heart Personalities */}
+      {/* 10 Human Heart Personalities */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-[#F5F2EC]">Heart voice</span>
-          <span className="text-[#D98A9E]">{activeStyle.vibe}</span>
+          <span className="text-[#D98A9E] truncate">{activeStyle.vibe}</span>
         </div>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {HEART_STYLES.map((s) => {
             const active = heartStyle === s.id;
             return (
               <button
                 key={s.id}
                 type="button"
+                title={s.promptHint}
                 onClick={() => onSelectStyle(s.id)}
                 className={`py-2 px-1.5 min-h-[36px] rounded-xl text-[11px] font-medium cursor-pointer transition-all active:scale-[0.96] border truncate ${
                   active
@@ -100,10 +103,33 @@ export function HeartSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Message & Repair Studio */}
       <div className="space-y-2.5">
+        {people.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto plaus-hscroll pb-0.5">
+            {people.slice(0, 6).map((person) => {
+              const label = person.relation ? `${person.name} (${person.relation})` : person.name;
+              const selected = recipient === label;
+              return (
+                <button
+                  key={person.id}
+                  type="button"
+                  onClick={() => setRecipient(label)}
+                  className={`px-2.5 py-1 min-h-[30px] rounded-lg text-[11px] whitespace-nowrap shrink-0 border cursor-pointer transition-colors ${
+                    selected
+                      ? 'bg-[#D98A9E]/20 border-[#D98A9E]/50 text-[#F5F2EC]'
+                      : 'bg-white/[0.03] border-white/[0.07] text-[#9E978B] hover:text-[#F5F2EC]'
+                  }`}
+                >
+                  {person.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <input
           type="text"
           value={recipient}

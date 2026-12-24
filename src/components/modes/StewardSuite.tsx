@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Calculator, Loader2, Save, Volume2 } from 'lucide-react';
+import { Calculator, Check, Copy, Ear, Loader2, Save, ShieldCheck, Volume2 } from 'lucide-react';
 import { STEWARD_STYLES, type StewardStyleId } from '../../types/plaus';
+import { DocCheckerPanel } from '../DocCheckerPanel';
 
 interface StewardSuiteProps {
   stewardStyle: StewardStyleId;
   onChangeStyle: (s: StewardStyleId) => void;
   onSpeakText: (text: string) => Promise<void>;
   onSaveNote: (title: string, body: string) => void;
+  onAskCompanion?: (prompt: string) => void;
+  onOpenPhotoReader?: (lens?: 'bill' | 'plain') => void;
+  onOpenWhisper?: (scenario?: string) => void;
 }
 
 const TOOLS: Array<{ id: 'afford' | 'negotiate' | 'debt' | 'rentbuy' | 'subscriptions'; label: string; hint: string }> = [
@@ -22,30 +26,40 @@ export function StewardSuite({
   onChangeStyle,
   onSpeakText,
   onSaveNote,
+  onAskCompanion,
+  onOpenPhotoReader,
+  onOpenWhisper,
 }: StewardSuiteProps) {
   const [kind, setKind] = useState<'afford' | 'negotiate' | 'debt' | 'rentbuy' | 'subscriptions'>('afford');
   const [input, setInput] = useState('');
   const [reply, setReply] = useState('');
   const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   // Instant zero-latency interactive Paycheck Splitter (50 / 30 / 20 calm default)
   const [paycheck, setPaycheck] = useState('3200');
   const [needsPct, setNeedsPct] = useState(50);
   const [futurePct, setFuturePct] = useState(20);
+  const [savings, setSavings] = useState('6400');
 
   const split = useMemo(() => {
     const total = Math.max(0, Number(paycheck) || 0);
     const lifePct = Math.max(0, 100 - needsPct - futurePct);
+    const needs = Math.round((total * needsPct) / 100);
+    const saved = Math.max(0, Number(savings) || 0);
+    const bufferMonths = needs > 0 ? saved / needs : 0;
     return {
       total,
-      needs: Math.round((total * needsPct) / 100),
+      needs,
       future: Math.round((total * futurePct) / 100),
       life: Math.round((total * lifePct) / 100),
       lifePct,
+      bufferMonths,
     };
-  }, [paycheck, needsPct, futurePct]);
+  }, [paycheck, needsPct, futurePct, savings]);
 
   const activeTool = TOOLS.find((t) => t.id === kind) || TOOLS[0];
+  const activeStyle = STEWARD_STYLES.find((s) => s.id === stewardStyle) || STEWARD_STYLES[0];
 
   async function askSteward(e: React.FormEvent) {
     e.preventDefault();
@@ -68,21 +82,29 @@ export function StewardSuite({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-1.5 overflow-x-auto plaus-hscroll pb-0.5">
-        {STEWARD_STYLES.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => onChangeStyle(s.id)}
-            className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
-              stewardStyle === s.id
-                ? 'bg-[#6FB09C] border-[#6FB09C] text-[#0C0C0E] font-medium'
-                : 'bg-white/[0.03] border-white/[0.08] text-[#B4ADA1] hover:text-[#F5F2EC]'
-            }`}
-          >
-            {s.label}
-          </button>
-        ))}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[#F5F2EC]">Money voice</span>
+          <span className="text-[#6FB09C] truncate">{activeStyle.vibe}</span>
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto plaus-hscroll pb-0.5">
+          {STEWARD_STYLES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              title={s.promptHint}
+              onClick={() => onChangeStyle(s.id)}
+              className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                stewardStyle === s.id
+                  ? 'bg-[#6FB09C] border-[#6FB09C] text-[#0C0C0E] font-medium'
+                  : 'bg-white/[0.03] border-white/[0.08] text-[#B4ADA1] hover:text-[#F5F2EC]'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Instant Paycheck Calm Splitter */}
@@ -149,6 +171,34 @@ export function StewardSuite({
             />
           </label>
         </div>
+        {/* Emergency Buffer Estimator */}
+        <div className="pt-3 border-t border-white/[0.07] flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 text-xs text-[#B4ADA1]">
+            <ShieldCheck className="w-4 h-4 text-[#6FB09C] shrink-0" />
+            <span>
+              Emergency cushion:{' '}
+              <span className="font-medium text-[#F5F2EC] tabular-nums">
+                {split.needs > 0 ? `${split.bufferMonths.toFixed(1)} mo` : '—'}
+              </span>{' '}
+              <span className="text-[11px] text-[#7C766C]">
+                {split.bufferMonths >= 6
+                  ? '(solid)'
+                  : split.bufferMonths >= 3
+                    ? '(steady)'
+                    : '(building)'}
+              </span>
+            </span>
+          </div>
+          <input
+            type="number"
+            min="0"
+            value={savings}
+            onChange={(e) => setSavings(e.target.value)}
+            aria-label="Current savings cushion"
+            placeholder="Savings"
+            className="w-32 min-h-[34px] px-3 rounded-lg bg-white/[0.05] border border-white/10 text-xs text-[#F5F2EC] tabular-nums text-right"
+          />
+        </div>
       </div>
 
       {/* Decision Helper */}
@@ -193,7 +243,7 @@ export function StewardSuite({
             <p className="text-sm text-[#E5DFD5] leading-relaxed whitespace-pre-wrap plaus-selectable">
               {reply}
             </p>
-            <div className="flex items-center gap-4 text-xs">
+            <div className="flex items-center gap-3.5 text-xs flex-wrap">
               <button
                 type="button"
                 onClick={() => onSpeakText(reply)}
@@ -203,15 +253,55 @@ export function StewardSuite({
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(reply).catch(() => {});
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                }}
+                className="text-[#B4ADA1] hover:text-[#F5F2EC] flex items-center gap-1 cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-[#6FB09C]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+              <button
+                type="button"
                 onClick={() => onSaveNote(`Steward · ${activeTool.label}`, reply)}
                 className="text-[#B4ADA1] hover:text-[#F5F2EC] flex items-center gap-1 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" /> Save plan
               </button>
+              {onAskCompanion && (
+                <button
+                  type="button"
+                  onClick={() => onAskCompanion(`Talk through this money move calmly with me: ${reply.slice(0, 220)}`)}
+                  className="text-[#6FB09C] hover:underline cursor-pointer"
+                >
+                  Talk with Devon →
+                </button>
+              )}
             </div>
           </div>
         )}
       </div>
+
+      {onOpenWhisper && (
+        <button
+          type="button"
+          onClick={() => onOpenWhisper('Medical / billing call')}
+          className="w-full py-2.5 px-3.5 min-h-[40px] rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-xs text-[#E5DFD5] flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Ear className="w-3.5 h-3.5 text-[#6FB09C]" />
+          Open Quiet Call Whisper for a live billing / landlord call
+        </button>
+      )}
+
+      <DocCheckerPanel
+        defaultKind="bill"
+        accentHex="#6FB09C"
+        onSpeakText={onSpeakText}
+        onSaveNote={(title, body) => onSaveNote(title, body)}
+        onOpenPhotoReader={onOpenPhotoReader}
+      />
     </div>
   );
 }

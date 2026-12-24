@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
 import {
   Calculator,
+  Camera,
   Check,
   Clock,
+  Copy,
+  Ear,
   Globe2,
   Loader2,
   Plus,
   Trash2,
+  Volume2,
 } from 'lucide-react';
 import { evalMathLocal } from '../../utils/clientMath';
 import { playReminderChime } from '../../audio/chimeEngine';
@@ -17,6 +21,7 @@ import {
   type SourceCitation,
   type WorkStyleId,
 } from '../../types/plaus';
+import { DocCheckerPanel } from '../DocCheckerPanel';
 
 interface WorkSuiteProps {
   workStyle: WorkStyleId;
@@ -29,6 +34,9 @@ interface WorkSuiteProps {
   onSaveNote: (title: string, body: string) => void;
   onQuickReminder: (title: string, time: string) => void;
   onAskCompanion: (prompt: string) => void;
+  onSpeakText?: (text: string) => Promise<void>;
+  onOpenPhotoReader?: (lens?: 'plain' | 'bill') => void;
+  onOpenWhisper?: (scenario?: string) => void;
 }
 
 const WORLD_CITIES = [
@@ -57,6 +65,9 @@ export function WorkSuite({
   onSaveNote,
   onQuickReminder,
   onAskCompanion,
+  onSpeakText,
+  onOpenPhotoReader,
+  onOpenWhisper,
 }: WorkSuiteProps) {
   const [tab, setTab] = useState<'warroom' | 'execute' | 'world'>('warroom');
 
@@ -67,6 +78,7 @@ export function WorkSuite({
   const [solveCitations, setSolveCitations] = useState<SourceCitation[]>([]);
   const [solveLoading, setSolveLoading] = useState(false);
   const [solveError, setSolveError] = useState('');
+  const [solveCopied, setSolveCopied] = useState(false);
 
   const [expr, setExpr] = useState('1250 * 0.15 + 420');
   const [calcResult, setCalcResult] = useState('607.5');
@@ -155,8 +167,13 @@ export function WorkSuite({
   return (
     <div className="space-y-5">
       {/* Sub-personality selector */}
-      <div>
-        <p className="text-[11px] text-[#9E978B] mb-2">Work personality</p>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="text-[#9E978B]">Work personality</span>
+          <span className="text-[#8AB4D8] truncate">
+            {(WORK_STYLES.find((s) => s.id === workStyle) || WORK_STYLES[0]).vibe}
+          </span>
+        </div>
         <div className="grid grid-cols-3 gap-1.5">
           {WORK_STYLES.map((st) => {
             const active = workStyle === st.id;
@@ -165,7 +182,7 @@ export function WorkSuite({
                 key={st.id}
                 type="button"
                 onClick={() => onSelectStyle(st.id)}
-                title={st.vibe}
+                title={st.promptHint}
                 className={`py-2 px-2 min-h-[38px] rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer border active:scale-[0.98] ${
                   active
                     ? 'bg-[#8AB4D8] text-[#0C0C0E] border-[#8AB4D8] shadow-sm shadow-[#8AB4D8]/20'
@@ -177,6 +194,9 @@ export function WorkSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">
+          {(WORK_STYLES.find((s) => s.id === workStyle) || WORK_STYLES[0]).promptHint}
+        </p>
       </div>
 
       {/* Section Tabs */}
@@ -315,6 +335,36 @@ export function WorkSuite({
           {solveOut && (
             <div className="p-4 rounded-2xl bg-[#18181D] border border-[#8AB4D8]/25 space-y-3 animate-plaus-in">
               <p className="text-xs text-[#F5F2EC] whitespace-pre-wrap leading-relaxed plaus-selectable">{solveOut}</p>
+              <div className="flex items-center flex-wrap gap-3.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(solveOut).catch(() => {});
+                    setSolveCopied(true);
+                    window.setTimeout(() => setSolveCopied(false), 1600);
+                  }}
+                  className="flex items-center gap-1 text-[#B4ADA1] hover:text-[#F5F2EC] cursor-pointer"
+                >
+                  {solveCopied ? <Check className="w-3 h-3 text-[#8AB4D8]" /> : <Copy className="w-3 h-3" />}
+                  {solveCopied ? 'Copied' : 'Copy'}
+                </button>
+                {onSpeakText && (
+                  <button
+                    type="button"
+                    onClick={() => onSpeakText(solveOut)}
+                    className="flex items-center gap-1 text-[#8AB4D8] hover:underline cursor-pointer"
+                  >
+                    <Volume2 className="w-3 h-3" /> Hear it
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onSaveNote(`Work · ${solveTask}`, solveOut)}
+                  className="text-[#B4ADA1] hover:text-[#F5F2EC] cursor-pointer"
+                >
+                  Save note
+                </button>
+              </div>
               {solveCitations.length > 0 && (
                 <div className="pt-2 border-t border-white/[0.06] flex flex-wrap gap-x-3 gap-y-1">
                   {solveCitations.slice(0, 4).map((c, i) => (
@@ -591,6 +641,37 @@ export function WorkSuite({
               <p className="text-[11px] text-[#9E978B]">{notes.length} notes stored in Day</p>
             )}
           </div>
+
+          <DocCheckerPanel
+            defaultKind="contract"
+            accentHex="#8AB4D8"
+            onSpeakText={onSpeakText}
+            onSaveNote={(title, body) => onSaveNote(title, body)}
+            onOpenPhotoReader={onOpenPhotoReader}
+          />
+        </div>
+      )}
+
+      {(onOpenWhisper || onOpenPhotoReader) && (
+        <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06] flex-wrap">
+          {onOpenWhisper && (
+            <button
+              type="button"
+              onClick={() => onOpenWhisper('Difficult boss')}
+              className="flex-1 min-w-[140px] py-2 px-3 min-h-[38px] rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[11px] text-[#E5DFD5] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Ear className="w-3.5 h-3.5 text-[#8AB4D8]" /> Call Whisper
+            </button>
+          )}
+          {onOpenPhotoReader && (
+            <button
+              type="button"
+              onClick={() => onOpenPhotoReader('plain')}
+              className="flex-1 min-w-[140px] py-2 px-3 min-h-[38px] rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-[11px] text-[#E5DFD5] flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Camera className="w-3.5 h-3.5 text-[#8AB4D8]" /> Scan contract / letter
+            </button>
+          )}
         </div>
       )}
     </div>

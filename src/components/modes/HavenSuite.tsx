@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CloudRain, Flame, Loader2, Moon, Volume2 } from 'lucide-react';
+import { Check, CloudRain, Copy, Flame, Loader2, Moon, RefreshCw, Volume2 } from 'lucide-react';
 import { HAVEN_STYLES, type HavenStyleId } from '../../types/plaus';
 
 interface HavenSuiteProps {
@@ -9,6 +9,8 @@ interface HavenSuiteProps {
   onSpeakText: (text: string) => Promise<void>;
   onStartRain: () => void;
   onOpenBreath: () => void;
+  onSaveNote?: (title: string, body: string) => void;
+  onOpenBedtimeRadio?: () => void;
 }
 
 const HAVEN_TOOLS: Array<{
@@ -30,6 +32,8 @@ export function HavenSuite({
   onSpeakText,
   onStartRain,
   onOpenBreath,
+  onSaveNote,
+  onOpenBedtimeRadio,
 }: HavenSuiteProps) {
   const [thought, setThought] = useState('');
   const [kind, setKind] = useState<typeof HAVEN_TOOLS[number]['id']>('untangle');
@@ -37,6 +41,7 @@ export function HavenSuite({
   const [loading, setLoading] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const [released, setReleased] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   async function hold(nextKind = kind) {
     setKind(nextKind);
@@ -76,19 +81,20 @@ export function HavenSuite({
 
   return (
     <div className="space-y-5">
-      {/* 8 Sanctuary Personalities */}
+      {/* 10 Sanctuary Personalities */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex items-center justify-between gap-2 text-xs">
           <span className="font-medium text-[#F5F2EC]">Sanctuary tone</span>
-          <span className="text-[#9D8FD8]">{activeStyle.vibe}</span>
+          <span className="text-[#9D8FD8] truncate">{activeStyle.vibe}</span>
         </div>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
           {HAVEN_STYLES.map((s) => {
             const active = havenStyle === s.id;
             return (
               <button
                 key={s.id}
                 type="button"
+                title={s.promptHint}
                 onClick={() => onSelectStyle(s.id)}
                 className={`py-2 px-1.5 min-h-[36px] rounded-xl text-[11px] font-medium cursor-pointer transition-all active:scale-[0.96] border truncate ${
                   active
@@ -101,6 +107,7 @@ export function HavenSuite({
             );
           })}
         </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Private Unload & Release Ritual */}
@@ -158,7 +165,7 @@ export function HavenSuite({
             <p className="font-display text-sm text-[#F5F2EC] leading-relaxed whitespace-pre-wrap plaus-selectable">
               {response}
             </p>
-            <div className="flex items-center gap-4 text-[11px]">
+            <div className="flex items-center flex-wrap gap-3 text-[11px]">
               <button
                 type="button"
                 onClick={() => onSpeakText(response)}
@@ -166,6 +173,34 @@ export function HavenSuite({
               >
                 <Volume2 className="w-3 h-3" /> Hear softly
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(response).catch(() => {});
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                }}
+                className="flex items-center gap-1 text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer"
+              >
+                {copied ? <Check className="w-3 h-3 text-[#9D8FD8]" /> : <Copy className="w-3 h-3" />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+              <button
+                type="button"
+                onClick={() => hold(kind)}
+                className="flex items-center gap-1 text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" /> Try again
+              </button>
+              {onSaveNote && (
+                <button
+                  type="button"
+                  onClick={() => onSaveNote(`Haven · ${activeStyle.label}`, response)}
+                  className="text-[#9E978B] hover:text-[#F5F2EC] cursor-pointer"
+                >
+                  Keep note
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onAskCompanion(`Stay with me quietly on this: ${thought || response}`)}
@@ -179,7 +214,7 @@ export function HavenSuite({
       </div>
 
       {/* Quiet Sanctuary Quick Actions */}
-      <div className="grid grid-cols-2 gap-2 pt-3 border-t border-white/[0.07]">
+      <div className={`grid gap-2 pt-3 border-t border-white/[0.07] ${onOpenBedtimeRadio ? 'grid-cols-3' : 'grid-cols-2'}`}>
         <button
           type="button"
           onClick={onStartRain}
@@ -194,6 +229,15 @@ export function HavenSuite({
         >
           <Moon className="w-3.5 h-3.5 text-[#9D8FD8]" /> Breathe
         </button>
+        {onOpenBedtimeRadio && (
+          <button
+            type="button"
+            onClick={onOpenBedtimeRadio}
+            className="py-2.5 px-3 min-h-[40px] rounded-xl bg-[#9D8FD8]/15 hover:bg-[#9D8FD8]/25 border border-[#9D8FD8]/35 text-xs text-[#E4DDFB] flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Volume2 className="w-3.5 h-3.5" /> Bedtime
+          </button>
+        )}
       </div>
 
       <p className="text-[11px] text-[#7C766C] leading-relaxed text-center pt-1">

@@ -1,9 +1,13 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
+  Check,
+  Copy,
   HeartPulse,
   Loader2,
   Phone,
+  Radio,
   ShieldCheck,
   Volume2,
 } from 'lucide-react';
@@ -21,6 +25,8 @@ interface GroundSuiteProps {
   onUpdateMedicalCard: (card: MedicalSafetyCard) => void;
   emergencyContacts: LovedPerson[];
   onSpeakText: (text: string) => Promise<void>;
+  onSendEmergencyPulse?: () => void;
+  onOpenPhotoReader?: (lens?: 'medicine' | 'plain') => void;
 }
 
 const EMERGENCY_NUMBERS: Array<{ region: string; number: string; note: string }> = [
@@ -93,6 +99,8 @@ export function GroundSuite({
   onUpdateMedicalCard,
   emergencyContacts,
   onSpeakText,
+  onSendEmergencyPulse,
+  onOpenPhotoReader,
 }: GroundSuiteProps) {
   const [activeCardId, setActiveCardId] = useState<string>('panic');
   const [regionIdx, setRegionIdx] = useState(0);
@@ -100,9 +108,12 @@ export function GroundSuite({
   const [customTopic, setCustomTopic] = useState('');
   const [guidedReply, setGuidedReply] = useState('');
   const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [pulseSent, setPulseSent] = useState(false);
 
   const activeCard = OFFLINE_CARDS.find((c) => c.id === activeCardId) || OFFLINE_CARDS[0];
   const emergencyInfo = EMERGENCY_NUMBERS[regionIdx] || EMERGENCY_NUMBERS[0];
+  const activeStyle = GROUND_STYLES.find((s) => s.id === groundStyle) || GROUND_STYLES[0];
 
   async function askGround(topic: string) {
     setLoading(true);
@@ -123,21 +134,29 @@ export function GroundSuite({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-1.5 overflow-x-auto plaus-hscroll pb-0.5">
-        {GROUND_STYLES.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            onClick={() => onChangeStyle(s.id)}
-            className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
-              groundStyle === s.id
-                ? 'bg-[#D97B6C] border-[#D97B6C] text-[#0C0C0E] font-medium'
-                : 'bg-white/[0.03] border-white/[0.08] text-[#B4ADA1] hover:text-[#F5F2EC]'
-            }`}
-          >
-            {s.label}
-          </button>
-        ))}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-[#F5F2EC]">Calm voice</span>
+          <span className="text-[#D97B6C] truncate">{activeStyle.vibe}</span>
+        </div>
+        <div className="flex items-center gap-1.5 overflow-x-auto plaus-hscroll pb-0.5">
+          {GROUND_STYLES.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              title={s.promptHint}
+              onClick={() => onChangeStyle(s.id)}
+              className={`px-3 py-1.5 min-h-[34px] rounded-xl text-xs whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                groundStyle === s.id
+                  ? 'bg-[#D97B6C] border-[#D97B6C] text-[#0C0C0E] font-medium'
+                  : 'bg-white/[0.03] border-white/[0.08] text-[#B4ADA1] hover:text-[#F5F2EC]'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-[#9E978B]">{activeStyle.promptHint}</p>
       </div>
 
       {/* Emergency Number + Quick Call Bar */}
@@ -164,12 +183,28 @@ export function GroundSuite({
             </p>
           </div>
         </div>
-        <a
-          href={`tel:${emergencyInfo.number}`}
-          className="px-4 py-2.5 min-h-[44px] rounded-xl bg-[#D96B52] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0 tabular-nums"
-        >
-          <Phone className="w-4 h-4" /> Call {emergencyInfo.number}
-        </a>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onSendEmergencyPulse && (
+            <button
+              type="button"
+              onClick={() => {
+                onSendEmergencyPulse();
+                setPulseSent(true);
+                window.setTimeout(() => setPulseSent(false), 3500);
+              }}
+              className="px-3.5 py-2.5 min-h-[44px] rounded-xl bg-white/[0.1] hover:bg-white/[0.16] border border-white/15 text-[#F5F2EC] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Radio className="w-3.5 h-3.5 text-[#D97B6C]" />
+              {pulseSent ? 'Pulse sent' : 'Alert Circle'}
+            </button>
+          )}
+          <a
+            href={`tel:${emergencyInfo.number}`}
+            className="px-4 py-2.5 min-h-[44px] rounded-xl bg-[#D96B52] text-white text-xs font-semibold flex items-center justify-center gap-2 shrink-0 tabular-nums"
+          >
+            <Phone className="w-4 h-4" /> Call {emergencyInfo.number}
+          </a>
+        </div>
       </div>
 
       {/* Instant Offline Checklists */}
@@ -241,8 +276,31 @@ export function GroundSuite({
         </div>
 
         {guidedReply && (
-          <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-sm text-[#E5DFD5] whitespace-pre-wrap leading-relaxed plaus-selectable">
-            {guidedReply}
+          <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] space-y-2.5 animate-plaus-in">
+            <p className="text-sm text-[#E5DFD5] whitespace-pre-wrap leading-relaxed plaus-selectable">
+              {guidedReply}
+            </p>
+            <div className="flex items-center gap-3.5 text-xs">
+              <button
+                type="button"
+                onClick={() => onSpeakText(guidedReply)}
+                className="text-[#D97B6C] hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5" /> Read aloud
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(guidedReply).catch(() => {});
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1600);
+                }}
+                className="text-[#B4ADA1] hover:text-[#F5F2EC] flex items-center gap-1 cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-[#D97B6C]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -324,6 +382,16 @@ export function GroundSuite({
           )}
         </div>
       </div>
+
+      {onOpenPhotoReader && (
+        <button
+          type="button"
+          onClick={() => onOpenPhotoReader('medicine')}
+          className="w-full py-2.5 px-4 min-h-[42px] rounded-xl bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] text-xs text-[#F5F2EC] flex items-center justify-center gap-2 cursor-pointer"
+        >
+          <Camera className="w-3.5 h-3.5 text-[#D97B6C]" /> Snap & read a medicine label or prescription
+        </button>
+      )}
     </div>
   );
 }
