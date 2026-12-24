@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Bookmark,
   BookmarkCheck,
+  Camera,
   Check,
   Copy,
   FlipVertical2,
@@ -36,6 +37,7 @@ interface BridgeViewProps {
   onRemoveSavedPhrase: (id: string) => void;
   onSpeakText: (text: string, lang: LanguageCode, rate?: number) => Promise<void>;
   onNotify: (msg: string) => void;
+  onOpenPhotoReader?: (lens?: 'translate') => void;
 }
 
 const PERSON_A_LANGS = LANGUAGE_OPTIONS.filter((l) => l.code !== 'auto');
@@ -139,6 +141,7 @@ export function BridgeView({
   onRemoveSavedPhrase,
   onSpeakText,
   onNotify,
+  onOpenPhotoReader,
 }: BridgeViewProps) {
   const [langA, setLangA] = useState<LanguageCode>('en');
   const [langB, setLangB] = useState<LanguageCode>('es');
@@ -460,6 +463,17 @@ export function BridgeView({
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            {onOpenPhotoReader && (
+              <button
+                type="button"
+                onClick={() => onOpenPhotoReader('translate')}
+                className="px-3.5 py-2 min-h-[40px] rounded-xl text-xs border bg-[#E8A054]/14 border-[#E8A054]/35 text-[#F5D9B5] hover:bg-[#E8A054]/22 flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                title="Translate menus, signs, or letters from a photo"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                Snap & translate
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAutoSpeak((v) => !v)}

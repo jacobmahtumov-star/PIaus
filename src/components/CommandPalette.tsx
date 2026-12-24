@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarClock,
+  Camera,
+  Ear,
   Globe2,
   Headphones,
   Heart,
@@ -11,6 +13,7 @@ import {
   Music,
   Search,
   Sun,
+  UserPlus,
   Users,
   Wind,
   X,
@@ -78,6 +81,10 @@ interface CommandPaletteProps {
   onOpenCalmReset: () => void;
   onOpenCarWalk?: () => void;
   onOpenModeDirectory?: () => void;
+  onOpenPhotoReader?: (lens?: 'plain' | 'translate' | 'bill' | 'medicine' | 'read') => void;
+  onOpenWhisper?: (scenario?: string) => void;
+  onOpenBedtimeRadio?: () => void;
+  onOpenCustomPersonas?: () => void;
   // Universal personal life search data
   memories?: MemoryFact[];
   notes?: ActionNote[];
@@ -121,6 +128,10 @@ export function CommandPalette({
   onOpenCalmReset,
   onOpenCarWalk,
   onOpenModeDirectory,
+  onOpenPhotoReader,
+  onOpenWhisper,
+  onOpenBedtimeRadio,
+  onOpenCustomPersonas,
   memories = [],
   notes = [],
   people = [],
@@ -149,6 +160,21 @@ export function CommandPalette({
       { id: 'rit-pm', label: 'Start Evening Wind-Down', group: 'Rituals', hint: 'Breathe · rain · close day', icon: Moon, run: closeAnd(() => onStartRitual('evening')) },
       { id: 'breath', label: 'Guided Breathing Pacer', group: 'Rituals', hint: '4-7-8 · Box · Reset', icon: Wind, run: closeAnd(onOpenBreath) },
       { id: 'calm-reset', label: 'Steady Moment (5-4-3-2-1 Grounding)', group: 'Rituals', hint: 'Ground · ping family', icon: Heart, run: closeAnd(onOpenCalmReset) },
+      ...(onOpenPhotoReader
+        ? [
+            { id: 'photo-reader', label: 'Camera & Photo Reader', group: 'Tools', hint: 'Bills · menus · labels', icon: Camera, run: closeAnd(() => onOpenPhotoReader('plain')) },
+            { id: 'bill-scan', label: 'Scan Bill or Lease Photo', group: 'Tools', hint: 'Spot hidden fees', icon: Camera, run: closeAnd(() => onOpenPhotoReader('bill')) },
+          ]
+        : []),
+      ...(onOpenWhisper
+        ? [{ id: 'call-whisper', label: 'Quiet Call Whisper Mode', group: 'Tools', hint: 'Silent live replies', icon: Ear, run: closeAnd(() => onOpenWhisper('Salary / raise talk')) }]
+        : []),
+      ...(onOpenBedtimeRadio
+        ? [{ id: 'bedtime-radio', label: 'Bedtime Story Radio', group: 'Rituals', hint: 'Soft stories & rain', icon: Moon, run: closeAnd(onOpenBedtimeRadio) }]
+        : []),
+      ...(onOpenCustomPersonas
+        ? [{ id: 'custom-personas', label: 'Build Custom Personality', group: 'Tools', hint: 'Use in Human+', icon: UserPlus, run: closeAnd(onOpenCustomPersonas) }]
+        : []),
       ...(onOpenModeDirectory
         ? [{ id: 'all-modes', label: 'Browse All Modes (4 Chapters)', group: 'Navigate', hint: 'Key G', icon: LayoutGrid, run: closeAnd(onOpenModeDirectory) }]
         : []),

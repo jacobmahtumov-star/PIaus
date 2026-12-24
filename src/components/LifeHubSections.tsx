@@ -35,6 +35,27 @@ interface PeopleTrackerProps {
   onUpdatePerson: (id: string, patch: Partial<LovedPerson>) => void;
   onDeletePerson: (id: string) => void;
   onNotify: (msg: string) => void;
+  onDraftHeartMessage?: (person: LovedPerson, reason: string) => void;
+}
+
+function daysUntilBirthday(raw?: string): number | null {
+  if (!raw?.trim()) return null;
+  const now = new Date();
+  const clean = raw.trim();
+  let parsed = new Date(`${clean}, ${now.getFullYear()}`);
+  if (Number.isNaN(parsed.getTime())) {
+    const mmdd = clean.match(/(\d{1,2})[/-](\d{1,2})/);
+    if (mmdd) {
+      parsed = new Date(now.getFullYear(), Number(mmdd[1]) - 1, Number(mmdd[2]));
+    } else {
+      parsed = new Date(clean);
+    }
+  }
+  if (Number.isNaN(parsed.getTime())) return null;
+  const target = new Date(now.getFullYear(), parsed.getMonth(), parsed.getDate());
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (target < today) target.setFullYear(now.getFullYear() + 1);
+  return Math.round((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 }
 
 export function PeopleTrackerSection({
@@ -43,6 +64,7 @@ export function PeopleTrackerSection({
   onUpdatePerson,
   onDeletePerson,
   onNotify,
+  onDraftHeartMessage,
 }: PeopleTrackerProps) {
   const [name, setName] = useState('');
   const [relation, setRelation] = useState('');
@@ -85,8 +107,65 @@ export function PeopleTrackerSection({
     return Math.max(0, Math.floor(diff / (1000 * 60 * 60 * 24)));
   }
 
+  const nudges = useMemo(() => {
+    const list: Array<{ person: LovedPerson; reason: string; kind: 'birthday' | 'checkin' }> = [];
+    for (const p of people) {
+      const bDays = daysUntilBirthday(p.birthday);
+      if (bDays !== null && bDays <= 21) {
+        list.push({
+          person: p,
+          kind: 'birthday',
+          reason:
+            bDays === 0
+              ? `Today is ${p.name}'s birthday`
+              : bDays === 1
+                ? `${p.name}'s birthday is tomorrow`
+                : `${p.name}'s birthday is in ${bDays} days (${p.birthday})`,
+        });
+      } else {
+        const since = daysSince(p.lastContactedAt);
+        if (since !== null && since >= 14) {
+          list.push({
+            person: p,
+            kind: 'checkin',
+            reason: `${since} days since you checked in with ${p.name}`,
+          });
+        }
+      }
+    }
+    return list.sort((a, b) => (a.kind === 'birthday' ? -1 : b.kind === 'birthday' ? 1 : 0));
+  }, [people]);
+
   return (
     <div className="space-y-6">
+      {nudges.length > 0 && (
+        <section className="p-4 sm:p-5 rounded-2xl bg-[#18141A] border border-[#D98A9E]/30 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-medium text-[#EFAAC0]">
+            <Heart className="w-3.5 h-3.5" />
+            <span>Gentle nudges</span>
+          </div>
+          <div className="divide-y divide-white/[0.06]">
+            {nudges.slice(0, 4).map((n) => (
+              <div
+                key={`${n.kind}_${n.person.id}`}
+                className="py-2 flex items-center justify-between gap-3 flex-wrap text-xs"
+              >
+                <span className="text-[#F5F2EC]">{n.reason}</span>
+                {onDraftHeartMessage && (
+                  <button
+                    type="button"
+                    onClick={() => onDraftHeartMessage(n.person, n.reason)}
+                    className="px-3 py-1.5 rounded-lg bg-[#D98A9E]/18 border border-[#D98A9E]/35 text-[#F7CBD9] hover:bg-[#D98A9E]/28 cursor-pointer shrink-0"
+                  >
+                    Draft message in Heart
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="p-5 sm:p-6 rounded-2xl bg-[#141418] border border-white/[0.08] space-y-4">
         <div>
           <h2 className="font-display text-xl text-[#F5F2EC]">People you love</h2>
@@ -227,6 +306,22 @@ export function PeopleTrackerSection({
                     >
                       <Check className="w-3.5 h-3.5" /> Checked in
                     </button>
+                    {onDraftHeartMessage && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDraftHeartMessage(
+                            p,
+                            nudge
+                              ? `Haven't spoken in ${days} days`
+                              : `Warm thinking-of-you note for ${p.name}`
+                          )
+                        }
+                        className="text-[#EFAAC0] hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <Heart className="w-3 h-3" /> Draft note
+                      </button>
+                    )}
                     {p.phone && (
                       <a
                         href={`tel:${p.phone}`}

@@ -22,8 +22,17 @@ export function ThreadDrawer({
   onNotify,
 }: ThreadDrawerProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedAll, setCopiedAll] = useState(false);
 
   if (!open) return null;
+
+  function copyFullThread() {
+    const formatted = lines.map((l) => `${l.voiceLabel}: ${l.text}`).join('\n\n');
+    navigator.clipboard?.writeText(formatted).catch(() => {});
+    setCopiedAll(true);
+    onNotify('Copied full conversation.');
+    window.setTimeout(() => setCopiedAll(false), 1800);
+  }
 
   function copyText(id: string, text: string) {
     navigator.clipboard?.writeText(text).catch(() => {});
@@ -49,6 +58,15 @@ export function ThreadDrawer({
           <div className="flex items-center gap-1.5">
             {lines.length > 0 && (
               <>
+                <button
+                  type="button"
+                  onClick={copyFullThread}
+                  title="Copy full conversation"
+                  aria-label="Copy full conversation"
+                  className="min-w-[38px] min-h-[38px] rounded-full bg-white/[0.05] hover:bg-white/[0.1] flex items-center justify-center text-[#B4ADA1] hover:text-[#79B89B] cursor-pointer"
+                >
+                  {copiedAll ? <Check className="w-4 h-4 text-[#79B89B]" /> : <Copy className="w-4 h-4" />}
+                </button>
                 <button
                   type="button"
                   onClick={onSaveArchive}

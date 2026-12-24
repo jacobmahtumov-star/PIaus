@@ -1,17 +1,15 @@
-import { Mic, Square, X } from 'lucide-react';
-import { MODE_META, type ModeId } from '../types/plaus';
+import { Loader2, Mic, Square, X } from 'lucide-react';
+import { ALL_MODE_IDS, MODE_META, type ModeId } from '../types/plaus';
 
 interface CarWalkModalProps {
   open: boolean;
   onClose: () => void;
   mode: ModeId;
   onSelectMode: (m: ModeId) => void;
-  voiceState: 'idle' | 'connecting' | 'listening' | 'speaking';
+  voiceState: 'idle' | 'connecting' | 'thinking' | 'listening' | 'speaking';
   onToggleTalk: () => void;
   lastLine: string;
 }
-
-const QUICK_MODES: ModeId[] = ['friend', 'human', 'coach', 'ground', 'roots', 'haven'];
 
 export function CarWalkModal({
   open,
@@ -64,13 +62,19 @@ export function CarWalkModal({
         >
           {active ? (
             <>
-              <Square className="w-12 h-12 fill-current" />
+              {voiceState === 'connecting' || voiceState === 'thinking' ? (
+                <Loader2 className="w-12 h-12 animate-spin" />
+              ) : (
+                <Square className="w-12 h-12 fill-current" />
+              )}
               <span className="text-sm font-semibold">
                 {voiceState === 'connecting'
                   ? 'Connecting…'
-                  : voiceState === 'speaking'
-                  ? 'Tap to stop'
-                  : 'Listening…'}
+                  : voiceState === 'thinking'
+                    ? 'Thinking…'
+                    : voiceState === 'speaking'
+                      ? 'Tap to stop'
+                      : 'Listening…'}
               </span>
             </>
           ) : (
@@ -86,9 +90,9 @@ export function CarWalkModal({
         </p>
       </div>
 
-      {/* Big one-thumb mode switcher */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 max-w-2xl w-full mx-auto">
-        {QUICK_MODES.map((m) => {
+      {/* Big one-thumb swipeable mode switcher (all 11 modes) */}
+      <div className="flex items-center gap-2 overflow-x-auto plaus-hscroll pb-1 max-w-3xl w-full mx-auto">
+        {ALL_MODE_IDS.map((m) => {
           const item = MODE_META[m];
           const selected = mode === m;
           return (
@@ -96,7 +100,7 @@ export function CarWalkModal({
               key={m}
               type="button"
               onClick={() => onSelectMode(m)}
-              className="min-h-[52px] px-2 rounded-2xl text-xs sm:text-sm font-medium cursor-pointer border transition-colors"
+              className="min-h-[50px] px-4 rounded-2xl text-xs sm:text-sm font-medium cursor-pointer border transition-colors whitespace-nowrap shrink-0"
               style={{
                 backgroundColor: selected ? item.accentHex : 'rgba(255,255,255,0.05)',
                 borderColor: selected ? item.accentHex : 'rgba(255,255,255,0.1)',

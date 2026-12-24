@@ -3,12 +3,15 @@ import {
   Bell,
   BookOpen,
   Brain,
+  Calendar,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
   Cloud,
   Copy,
   Download,
+  Ear,
   FileText,
   Globe2,
   Heart,
@@ -16,6 +19,7 @@ import {
   Loader2,
   Lock,
   Mic,
+  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -49,6 +53,7 @@ import {
   type PriorityTask,
   type Reminder,
   type RunSessionRecord,
+  type SavedPlaceItem,
   type VoiceDumpEntry,
 } from '../types/plaus';
 import { FutureVoiceLettersSection, LivingMemoirSection } from './LegacyView';
@@ -57,6 +62,7 @@ import {
   PeopleTrackerSection,
   VoiceDumpSection,
 } from './LifeHubSections';
+import { LifeTimelineSection } from './LifeTimelineSection';
 import { PWAInstallButton } from './PWAControls';
 
 interface DayRhythmViewProps {
@@ -121,6 +127,12 @@ interface DayRhythmViewProps {
   onApplyDump?: (entry: VoiceDumpEntry) => void;
   habits?: HabitItem[];
   runs?: RunSessionRecord[];
+  savedPlaces?: SavedPlaceItem[];
+  // Quick studio launchers & Heart handoff
+  onDraftHeartMessage?: (person: LovedPerson, reason: string) => void;
+  onOpenBedtimeRadio?: () => void;
+  onOpenWhisper?: (scenario?: string) => void;
+  onOpenPhotoReader?: (lens?: 'plain' | 'translate' | 'bill' | 'medicine' | 'read') => void;
   // Daily Tasks (priorities)
   priorities?: PriorityTask[];
   onAddPriority?: (text: string) => void;
@@ -133,6 +145,8 @@ interface DayRhythmViewProps {
   onChangeVoiceSpeed?: (speed: number) => void;
   reduceMotion?: boolean;
   onToggleReduceMotion?: () => void;
+  toneSenseEnabled?: boolean;
+  onToggleToneSense?: () => void;
   onOpenWelcome?: () => void;
   onExportJournal?: () => void;
   onResetAllData?: () => void;
@@ -208,6 +222,11 @@ export function DayRhythmView({
   onApplyDump = () => {},
   habits = [],
   runs = [],
+  savedPlaces = [],
+  onDraftHeartMessage,
+  onOpenBedtimeRadio,
+  onOpenWhisper,
+  onOpenPhotoReader,
   priorities = [],
   onAddPriority,
   onTogglePriority,
@@ -218,6 +237,8 @@ export function DayRhythmView({
   onChangeVoiceSpeed,
   reduceMotion = false,
   onToggleReduceMotion,
+  toneSenseEnabled = true,
+  onToggleToneSense,
   onOpenWelcome,
   onExportJournal,
   onResetAllData,
@@ -230,7 +251,7 @@ export function DayRhythmView({
   onImportBackup,
 }: DayRhythmViewProps) {
   const [tab, setTab] = useState<
-    'rhythm' | 'people' | 'dump' | 'insights' | 'memory' | 'letters' | 'chapters' | 'archive' | 'sync'
+    'rhythm' | 'people' | 'dump' | 'timeline' | 'insights' | 'memory' | 'letters' | 'chapters' | 'archive' | 'sync'
   >('rhythm');
   const [title, setTitle] = useState('');
   const [newTask, setNewTask] = useState('');
@@ -371,6 +392,38 @@ export function DayRhythmView({
           </div>
         </div>
 
+        {(onOpenPhotoReader || onOpenWhisper || onOpenBedtimeRadio) && (
+          <div className="flex items-center gap-2 overflow-x-auto plaus-hscroll pb-0.5">
+            {onOpenPhotoReader && (
+              <button
+                type="button"
+                onClick={() => onOpenPhotoReader('plain')}
+                className="px-3.5 py-2 min-h-[38px] rounded-xl bg-[#141418] hover:bg-white/[0.08] border border-white/[0.09] text-xs text-[#F5F2EC] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-[#8AB4D8]" /> Camera Reader
+              </button>
+            )}
+            {onOpenWhisper && (
+              <button
+                type="button"
+                onClick={() => onOpenWhisper('Salary / raise talk')}
+                className="px-3.5 py-2 min-h-[38px] rounded-xl bg-[#141418] hover:bg-white/[0.08] border border-white/[0.09] text-xs text-[#F5F2EC] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Ear className="w-3.5 h-3.5 text-[#79B89B]" /> Call Whisper
+              </button>
+            )}
+            {onOpenBedtimeRadio && (
+              <button
+                type="button"
+                onClick={onOpenBedtimeRadio}
+                className="px-3.5 py-2 min-h-[38px] rounded-xl bg-[#141418] hover:bg-white/[0.08] border border-white/[0.09] text-xs text-[#F5F2EC] flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Moon className="w-3.5 h-3.5 text-[#9D8FD8]" /> Bedtime Radio
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Organized 3-Group Tab Navigation (Today / Story / You) */}
         {(() => {
           const dayGroups = [
@@ -387,6 +440,7 @@ export function DayRhythmView({
               id: 'story',
               label: 'Story',
               items: [
+                { id: 'timeline' as const, label: 'Timeline', Icon: Calendar },
                 { id: 'insights' as const, label: 'Insights', Icon: TrendingUp },
                 { id: 'memory' as const, label: `Memory (${memories.length})`, Icon: Brain },
                 { id: 'letters' as const, label: `Letters${letters.length ? ` (${letters.length})` : ''}`, Icon: Lock },
@@ -1064,6 +1118,7 @@ export function DayRhythmView({
             onUpdatePerson={onUpdatePerson}
             onDeletePerson={onDeletePerson}
             onNotify={onNotify}
+            onDraftHeartMessage={onDraftHeartMessage}
           />
         )}
 
@@ -1074,6 +1129,18 @@ export function DayRhythmView({
             onAddDump={onAddDump}
             onApplyDump={onApplyDump}
             onNotify={onNotify}
+          />
+        )}
+
+        {/* TAB: LIFE TIMELINE */}
+        {tab === 'timeline' && (
+          <LifeTimelineSection
+            moodHistory={moodHistory}
+            runs={runs}
+            savedPlaces={savedPlaces}
+            gratitudeList={gratitudeList}
+            memoirChapters={chapters}
+            memories={memories}
           />
         )}
 
@@ -1341,15 +1408,15 @@ export function DayRhythmView({
             </section>
 
             {/* Comfort & Reading Preferences */}
-            {(onChangeTextSize || onChangeVoiceSpeed || onToggleReduceMotion || onOpenWelcome) && (
+            {(onChangeTextSize || onChangeVoiceSpeed || onToggleReduceMotion || onToggleToneSense || onOpenWelcome) && (
               <section className="p-6 rounded-2xl bg-[#141418] border border-white/[0.08] space-y-4">
                 <div>
                   <h2 className="font-display text-xl text-[#F5F2EC]">Comfort & accessibility</h2>
                   <p className="text-xs text-[#9E978B] mt-0.5">
-                    Tune reading size, natural voice pace, and motion for how your eyes and ears prefer to rest.
+                    Tune reading size, natural voice pace, gentle tone sense, and motion for how your eyes and ears prefer to rest.
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   {onChangeTextSize && (
                     <div>
                       <p className="text-[11px] text-[#9E978B] mb-1.5">Text size</p>
@@ -1409,6 +1476,23 @@ export function DayRhythmView({
                         }`}
                       >
                         {reduceMotion ? 'Reduced motion: On' : 'Standard motion'}
+                      </button>
+                    </div>
+                  )}
+                  {onToggleToneSense && (
+                    <div>
+                      <p className="text-[11px] text-[#9E978B] mb-1.5">Voice tone sense</p>
+                      <button
+                        type="button"
+                        onClick={onToggleToneSense}
+                        title="Gently shows whether someone sounds playful, tired beneath jokes, hurting, or energized"
+                        className={`w-full py-2 rounded-lg text-xs font-medium cursor-pointer border transition-colors ${
+                          toneSenseEnabled
+                            ? 'bg-[#79B89B]/20 border-[#79B89B]/45 text-[#79B89B]'
+                            : 'bg-white/[0.04] border-white/[0.08] text-[#B4ADA1]'
+                        }`}
+                      >
+                        {toneSenseEnabled ? 'Tone sense: On' : 'Tone sense: Quiet'}
                       </button>
                     </div>
                   )}

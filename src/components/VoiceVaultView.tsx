@@ -7,6 +7,7 @@ import {
   Square,
   Trash2,
   Upload,
+  UserPlus,
   Volume2,
 } from 'lucide-react';
 import { fileToBase64 } from '../audio/voiceClient';
@@ -26,6 +27,8 @@ interface VoiceVaultViewProps {
   onVoiceCreated: (profile: CustomVoiceProfile) => void;
   onVoiceDeleted: (id: string) => void;
   onPreviewSpeech: (text: string, mode: ModeId, voiceId: string) => Promise<void>;
+  onOpenCustomPersonas?: () => void;
+  customPersonasCount?: number;
 }
 
 export function VoiceVaultView({
@@ -36,6 +39,8 @@ export function VoiceVaultView({
   onVoiceCreated,
   onVoiceDeleted,
   onPreviewSpeech,
+  onOpenCustomPersonas,
+  customPersonasCount = 0,
 }: VoiceVaultViewProps) {
   const [name, setName] = useState('');
   const [relationship, setRelationship] = useState('Mother');
@@ -161,13 +166,25 @@ export function VoiceVaultView({
     <div className="h-full overflow-y-auto plaus-scroll px-5 sm:px-8 lg:px-12 py-6 sm:py-8">
       <div className="max-w-5xl mx-auto space-y-10 pb-16">
         {/* Header */}
-        <div className="max-w-2xl">
-          <h1 className="font-display text-3xl sm:text-4xl font-normal text-[#F5F2EC] tracking-tight">
-            Voice Vault
-          </h1>
-          <p className="text-sm text-[#B4ADA1] mt-2 leading-relaxed">
-            Choose a distinct human voice for Friend, Work, and News — or upload a short clip of a loved one so Plaus carries their warmth, cadence, and familiar phrasing into every conversation.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="max-w-2xl">
+            <h1 className="font-display text-3xl sm:text-4xl font-normal text-[#F5F2EC] tracking-tight">
+              Voice Vault
+            </h1>
+            <p className="text-sm text-[#B4ADA1] mt-2 leading-relaxed">
+              Choose a distinct human voice for Friend, Work, and News — or upload a short clip of a loved one so Plaus carries their warmth, cadence, and familiar phrasing into every conversation.
+            </p>
+          </div>
+          {onOpenCustomPersonas && (
+            <button
+              type="button"
+              onClick={onOpenCustomPersonas}
+              className="px-4 py-2.5 min-h-[42px] rounded-xl bg-[#E3C37A] text-[#0C0C0E] text-xs font-medium flex items-center gap-2 shrink-0 cursor-pointer self-start sm:self-end"
+            >
+              <UserPlus className="w-4 h-4" />
+              Build personality{customPersonasCount > 0 ? ` (${customPersonasCount})` : ''}
+            </button>
+          )}
         </div>
 
         {/* Upload / Record Loved One Section */}
