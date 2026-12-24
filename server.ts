@@ -52,6 +52,15 @@ import {
   upsertSyncSpace,
 } from './server/store.ts';
 import { evaluateArithmetic } from './server/math.ts';
+import {
+  CORE_EMOTIONS,
+  TONE_AUTHENTICITIES,
+  TONE_ENERGIES,
+  TONE_NUANCES,
+  fallbackToneFromText,
+  normalizeToneReading,
+  type ToneReading,
+} from './server/toneEngine.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const apiKey = process.env.GEMINI_API_KEY;
@@ -213,21 +222,140 @@ function extractCitations(interaction: {
   return out;
 }
 
-function detectEmotionSimple(text: string): string {
-  const lower = text.toLowerCase();
-  if (/(stressed|anxious|worried|panic|overwhelmed|scared|nervous|can't breathe)/.test(lower))
-    return 'anxious';
-  if (/(tired|exhausted|sleepy|burnt|burnout|drained|rough day|long day)/.test(lower))
-    return 'tired';
-  if (/(sad|lonely|miss |hurts|heartbreak|cry|heavy|down)/.test(lower)) return 'reflective';
-  if (/(happy|excited|amazing|won |proud|great news|love this|yay|haha)/.test(lower))
-    return 'joyful';
-  if (/(thank|grateful|appreciate|blessed|miss my mom|family)/.test(lower)) return 'warm';
-  if (/(hope|future|dream|someday|better)/.test(lower)) return 'hopeful';
-  if (/(calculate|plan|deadline|strategy|execute|budget|schedule|task|work)/.test(lower))
-    return 'focused';
-  if (/(what|why|how|news|happening|tell me about|explain)/.test(lower)) return 'curious';
-  return 'calm';
+const TONE_ANALYSIS_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    transcript: { type: 'string' },
+    emotion: { type: 'string', enum: CORE_EMOTIONS },
+    nuance: { type: 'string', enum: TONE_NUANCES },
+    authenticity: { type: 'string', enum: TONE_AUTHENTICITIES },
+    energy: { type: 'string', enum: TONE_ENERGIES },
+    vocalCues: { type: 'string' },
+    label: { type: 'string' },
+    guidance: { type: 'string' },
+    needsCare: { type: 'boolean' },
+  },
+  required: ['emotion', 'nuance', 'authenticity', 'energy', 'vocalCues', 'label', 'guidance', 'needsCare'],
+};
+
+const TONE_LISTENER_SYSTEM = `
+You are a deeply perceptive human listener trained to read emotion, subtext, and authenticity — NOT just literal words.
+Your job is to distinguish:
+- playful / exaggerating / sarcastic banter (making drama up for fun, laughing genuinely, teasing, saying "I literally died" over a spilled coffee) -> authenticity: "playful", needsCare: false
+- masked pain (saying "I'm fine / lol whatever / all good" while describing exhaustion, emptiness, insomnia, hurt, or sounding flat/forced/tight/sighing) -> authenticity: "masked"
+- mixed (genuine pain wrapped inside humor or casual deflection) -> authenticity: "mixed"
+- genuine deep emotion (broken, grieving, lonely, numb, hurt, angry, anxious, overwhelmed, tired, vigorous, proud, happy, warm, hopeful, steady) -> authenticity: "genuine"
+- distressed (acute hopelessness, feeling unable to go on, crisis or imminent self-harm) -> authenticity: "distressed", needsCare: true
+
+Write:
+- vocalCues: short plain phrase describing what you actually heard or sensed (e.g. "Quick playful laughter and exaggerated phrasing", "Flat lightness hiding real exhaustion", "Slow trembling voice with quiet pauses", "Strong lively momentum and bright energy"). Never use numbers or percentages.
+- label: concise warm human label (2–4 words, e.g. "Playful banter", "Heavy beneath the words", "Deeply hurting", "Fired up & vigorous", "Carrying grief", "Frustrated & heated").
+- guidance: 1 short human sentence telling a close friend how to respond right now without ever sounding clinical or robotic.
+`.trim();
+
+async function analyzeToneFromText(
+  text: string,
+  history?: Array<{ role: string; text: string }>
+): Promise<ToneReading> {
+  const clean = text.trim();
+  const fb = fallbackToneFromText(clean);
+  if (!clean || clean.length < 3) return fb;
+
+  const recent = (history ?? [])
+    .slice(-4)
+    .map((h) => `${h.role === 'user' ? 'Speaker' : 'Listener'}: ${h.text}`)
+    .join('\n');
+
+  try {
+    const rawJson = await runPlausText({
+      systemInstruction: TONE_LISTENER_SYSTEM,
+      input: `${recent ? `Recent context:\n${recent}\n\n` : ''}Speaker just said:\n"${clean.slice(0, 1400)}"`,
+      schema: TONE_ANALYSIS_SCHEMA,
+      thinkingLevel: 'minimal',
+      timeoutMs: 4500,
+    });
+    const parsed = safeParseJson<Partial<ToneReading>>(rawJson, {});
+    return normalizeToneReading(parsed, 'text', clean);
+  } catch {
+    return fb;
+  }
+}
+
+async function analyzeToneFromAudio(
+  audioBase64: string,
+  audioMimeType?: string,
+  hintText?: string
+): Promise<{ transcript: string; tone: ToneReading }> {
+  const cleanMime = audioMimeType?.split(';')[0]?.trim() || 'audio/webm';
+  try {
+    const callPromise = audioAi.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      system_instruction: `${TONE_LISTENER_SYSTEM}
+You are listening directly to RAW HUMAN AUDIO. Pay close attention to:
+- breathing, sighs, pauses, trembling, voice cracks, swallowed words
+- pitch flatness vs warmth vs lively spark
+- genuine laughter vs forced/nervous/hollow laughter
+- speaking pace (rushed/anxious, slow/exhausted, crisp/vigorous)
+- sarcasm, deadpan humor, playful exaggeration vs genuine heartbreak or anger
+Also transcribe exactly what was spoken into "transcript".`,
+      input: [
+        {
+          type: 'audio',
+          data: audioBase64,
+          mime_type: cleanMime,
+        },
+        {
+          type: 'text',
+          text: hintText?.trim()
+            ? `Listen to how this sounds (speaker may have said: "${hintText.trim()}"). Transcribe accurately and read the true emotional tone and authenticity.`
+            : 'Listen carefully to the voice itself — pace, breath, tremor, laughter, flatness, energy. Transcribe accurately and read the true emotional tone and authenticity.',
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: TONE_ANALYSIS_SCHEMA,
+      },
+      generation_config: { thinking_level: 'minimal' },
+      store: false,
+    });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      const t = setTimeout(() => reject(new Error('timeout')), 9000);
+      (t as { unref?: () => void }).unref?.();
+    });
+    const res = await Promise.race([callPromise, timeoutPromise]);
+    const parsed = safeParseJson<Partial<ToneReading> & { transcript?: string }>(
+      res.output_text || '',
+      {}
+    );
+    const transcript = (parsed.transcript || hintText || '').trim();
+    return {
+      transcript,
+      tone: normalizeToneReading(parsed, 'audio', transcript),
+    };
+  } catch {
+    // Graceful fallback: transcribe first, then read phrasing tone
+    let transcript = hintText?.trim() || '';
+    if (!transcript) {
+      try {
+        const tx = await audioAi.interactions.create({
+          model: 'gemini-3.5-transcribe',
+          input: [
+            { type: 'audio', data: audioBase64, mime_type: cleanMime },
+            { type: 'text', text: 'Transcribe this spoken message accurately.' },
+          ],
+          store: false,
+        });
+        transcript = tx.output_text?.trim() || '';
+      } catch {
+        transcript = '';
+      }
+    }
+    return {
+      transcript,
+      tone: fallbackToneFromText(transcript),
+    };
+  }
 }
 
 function getApiErrorMessage(err: unknown): string {
@@ -721,10 +849,12 @@ liveWss.on('connection', (clientWs) => {
 
             if (content?.inputTranscription?.text) {
               const userText = content.inputTranscription.text;
+              const liveTone = { ...fallbackToneFromText(userText), source: 'live' as const };
               sendSafe({
                 type: 'input_transcript',
                 text: userText,
-                emotion: detectEmotionSimple(userText),
+                emotion: liveTone.emotion,
+                toneReading: liveTone,
               });
             }
 
@@ -1337,25 +1467,12 @@ app.post('/api/converse', async (req, res) => {
 
     const activeMode: ModeKey = mode || 'friend';
     let userText = message?.trim() || '';
+    let precomputedTone: ToneReading | null = null;
 
     if (!userText && audioBase64) {
-      try {
-        const tx = await audioAi.interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [
-            {
-              type: 'audio',
-              data: audioBase64,
-              mime_type: audioMimeType?.split(';')[0] || 'audio/webm',
-            },
-            { type: 'text', text: 'Transcribe this spoken message accurately.' },
-          ],
-          store: false,
-        });
-        userText = tx.output_text?.trim() || '';
-      } catch {
-        userText = '';
-      }
+      const audioAnalysis = await analyzeToneFromAudio(audioBase64, audioMimeType);
+      userText = audioAnalysis.transcript;
+      precomputedTone = audioAnalysis.tone;
     }
 
     if (!userText) {
@@ -1364,6 +1481,47 @@ app.post('/api/converse', async (req, res) => {
     }
 
     const resolved = resolveVoiceConfig(activeMode, voiceProfileId);
+
+    // Inject verified live news or weather context instantaneously when relevant
+    const lowerQ = userText.toLowerCase();
+    const wantsNews =
+      activeMode === 'news' ||
+      /(news|headline|happened yesterday|happening in|nigeria|world today|breaking|latest|update)/.test(
+        lowerQ
+      );
+    const wantsWeather = /(weather|forecast|temperature|rain today|cold outside|hot outside)/.test(
+      lowerQ
+    );
+
+    let liveContext = '';
+    let liveCitations: Array<{ url: string; title?: string; domain?: string }> = [];
+
+    const [toneReading, newsData, weatherData] = await Promise.all([
+      precomputedTone
+        ? Promise.resolve(precomputedTone)
+        : analyzeToneFromText(userText, history),
+      wantsNews
+        ? fetchVerifiedNews({
+            timeframe: lowerQ.includes('yesterday')
+              ? 'yesterday'
+              : lowerQ.includes('week')
+                ? 'week'
+                : 'today',
+            region: lowerQ.includes('nigeria')
+              ? 'Nigeria'
+              : lowerQ.includes('africa')
+                ? 'Africa'
+                : 'World',
+            query:
+              !lowerQ.includes('headline') && !lowerQ.includes('happened yesterday')
+                ? userText.slice(0, 48)
+                : undefined,
+            limit: 5,
+          })
+        : Promise.resolve(null),
+      wantsWeather ? fetchLiveWeather(city || 'London') : Promise.resolve(null),
+    ]);
+
     const systemInstruction = buildModeSystemInstruction({
       mode: activeMode,
       friendStyle,
@@ -1391,44 +1549,8 @@ app.post('/api/converse', async (req, res) => {
       customVoice: resolved.customVoice,
       newsLength,
       calmMode,
+      toneReading,
     });
-
-    // Inject verified live news or weather context instantaneously when relevant
-    const lowerQ = userText.toLowerCase();
-    const wantsNews =
-      activeMode === 'news' ||
-      /(news|headline|happened yesterday|happening in|nigeria|world today|breaking|latest|update)/.test(
-        lowerQ
-      );
-    const wantsWeather = /(weather|forecast|temperature|rain today|cold outside|hot outside)/.test(
-      lowerQ
-    );
-
-    let liveContext = '';
-    let liveCitations: Array<{ url: string; title?: string; domain?: string }> = [];
-
-    const [newsData, weatherData] = await Promise.all([
-      wantsNews
-        ? fetchVerifiedNews({
-            timeframe: lowerQ.includes('yesterday')
-              ? 'yesterday'
-              : lowerQ.includes('week')
-                ? 'week'
-                : 'today',
-            region: lowerQ.includes('nigeria')
-              ? 'Nigeria'
-              : lowerQ.includes('africa')
-                ? 'Africa'
-                : 'World',
-            query:
-              !lowerQ.includes('headline') && !lowerQ.includes('happened yesterday')
-                ? userText.slice(0, 48)
-                : undefined,
-            limit: 5,
-          })
-        : Promise.resolve(null),
-      wantsWeather ? fetchLiveWeather(city || 'London') : Promise.resolve(null),
-    ]);
 
     if (newsData && newsData.stories.length > 0) {
       liveContext += `\n\nVerified Live News (${newsData.timeframeLabel}):\n${newsData.stories
@@ -1545,7 +1667,7 @@ app.post('/api/converse', async (req, res) => {
 
     if (!replyText) replyText = "I'm right here with you. Tell me a bit more.";
     replyText = stripMarkdownPlain(replyText);
-    const emotion = detectEmotionSimple(userText);
+    const emotion = toneReading.emotion;
 
     let audioBase64Out: string | undefined;
     let audioMimeOut = 'audio/wav';
@@ -1566,7 +1688,8 @@ app.post('/api/converse', async (req, res) => {
           rootsStyle,
           stewardStyle,
           groundStyle,
-          humanStyle
+          humanStyle,
+          toneReading
         );
         const spokenText = addHumanTextureForTts(
           replyText.slice(0, 1800),
@@ -1574,7 +1697,8 @@ app.post('/api/converse', async (req, res) => {
           emotion,
           friendStyle,
           rootsStyle,
-          groundStyle
+          groundStyle,
+          toneReading
         );
         const tts = await audioAi.interactions.create({
           model: 'gemini-3.8-flash-lite-tts',
@@ -1604,6 +1728,7 @@ app.post('/api/converse', async (req, res) => {
       userText,
       replyText,
       emotion,
+      toneReading,
       voiceLabel: resolved.label,
       citations,
       actions,
@@ -1615,16 +1740,46 @@ app.post('/api/converse', async (req, res) => {
   }
 });
 
+// Dedicated vocal tone & emotional authenticity endpoint (raw audio or text)
+app.post('/api/tone/analyze', async (req, res) => {
+  try {
+    const { text, audioBase64, audioMimeType, history } = req.body as {
+      text?: string;
+      audioBase64?: string;
+      audioMimeType?: string;
+      history?: Array<{ role: string; text: string }>;
+    };
+
+    if (audioBase64) {
+      const result = await analyzeToneFromAudio(audioBase64, audioMimeType, text);
+      res.json(result);
+      return;
+    }
+
+    const clean = (text || '').trim();
+    if (!clean) {
+      res.status(400).json({ error: 'Share a voice clip or a few words first.' });
+      return;
+    }
+
+    const tone = await analyzeToneFromText(clean, history);
+    res.json({ transcript: clean, tone });
+  } catch (err) {
+    res.status(500).json({ error: getApiErrorMessage(err) });
+  }
+});
+
 // Live Google Search grounded News briefing — strictly latest / yesterday / verified credible outlets
 app.post('/api/news', async (req, res) => {
   try {
-    const { region, topic, length, calmMode, query, timeframe } = req.body as {
+    const { region, topic, length, calmMode, query, timeframe, newsStyle } = req.body as {
       region?: string;
       topic?: string;
       length?: 'flash' | 'brief' | 'deep';
       calmMode?: boolean;
       query?: string;
       timeframe?: 'today' | 'yesterday' | 'week';
+      newsStyle?: string;
     };
 
     const feed = await fetchVerifiedNews({
@@ -1635,10 +1790,20 @@ app.post('/api/news', async (req, res) => {
       limit: length === 'deep' ? 8 : 6,
     });
 
+    const scopeLabel = query?.trim() || region || 'World';
+    const styleIntros: Record<string, string> = {
+      anchor: `${calmMode ? 'Calm' : 'Live'} desk briefing for ${scopeLabel} — ${feed.timeframeLabel}.`,
+      analyst: `Connecting the moves and ripple effects across ${scopeLabel} — ${feed.timeframeLabel}.`,
+      brief: `Rapid headline sweep for ${scopeLabel} — ${feed.timeframeLabel}.`,
+      optimist: `Constructive developments and solutions leading ${scopeLabel} — ${feed.timeframeLabel}.`,
+      skeptic: `Verified facts separated from noise for ${scopeLabel} — ${feed.timeframeLabel}.`,
+      local: `What actually hits daily life and wallets in ${scopeLabel} — ${feed.timeframeLabel}.`,
+    };
+
     const intro =
       feed.stories.length > 0
-        ? `${calmMode ? 'Calm' : 'Live'} verified briefing for ${query?.trim() || region || 'World'} — ${feed.timeframeLabel}.`
-        : `No fresh verified dispatches matched right now for ${query?.trim() || region || 'World'}.`;
+        ? styleIntros[newsStyle || 'anchor'] || styleIntros.anchor
+        : `No fresh verified dispatches matched right now for ${scopeLabel}.`;
 
     res.json({
       digestIntro: intro,
@@ -1798,7 +1963,7 @@ ${input}`,
         input: prompts[task || 'breakdown'] || prompts.breakdown,
         systemInstruction: styleInstruction,
         thinkingLevel: task === 'warroom' || task === 'meeting' ? 'low' : 'minimal',
-        timeoutMs: 10000,
+        timeoutMs: task === 'warroom' || task === 'meeting' ? 16000 : 11000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text), citations });
@@ -1839,7 +2004,7 @@ app.post('/api/coach/plan', async (req, res) => {
         input: `Build a practical, crisp, step-by-step plan the listener can start right now for: ${input.trim()}. Keep it compact, realistic, and motivating (under 180 words). Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
         thinkingLevel: 'minimal',
-        timeoutMs: 8000,
+        timeoutMs: 12500,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -1884,7 +2049,7 @@ app.post('/api/heart/craft', async (req, res) => {
         input: `${promptMap[kind || 'love_note'] || promptMap.love_note} Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
         thinkingLevel: kind === 'repair' || kind === 'apology' ? 'low' : 'minimal',
-        timeoutMs: 9000,
+        timeoutMs: 14000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -1927,7 +2092,7 @@ app.post('/api/haven/hold', async (req, res) => {
         input: `${promptMap[kind || 'untangle'] || promptMap.untangle}\nPlain text only, no markdown.`,
         systemInstruction: styleInstruction,
         thinkingLevel: 'low',
-        timeoutMs: 9000,
+        timeoutMs: 14000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -1979,7 +2144,7 @@ app.post('/api/craft/spark', async (req, res) => {
         input: `${promptMap[kind || 'story'] || promptMap.story} ${toneLine} Plain text only, no markdown.`,
         systemInstruction: styleInstruction,
         thinkingLevel: kind === 'edit' || kind === 'lyrics' || kind === 'story' ? 'low' : 'minimal',
-        timeoutMs: 9500,
+        timeoutMs: 14000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -2178,13 +2343,13 @@ app.post('/api/mirror/reflect', async (req, res) => {
           required: ['reply', 'keyTakeaway'],
         },
         thinkingLevel: 'minimal',
-        timeoutMs: 8000,
+        timeoutMs: 10000,
       });
       const parsed = safeParseJson<{ reply?: string; keyTakeaway?: string }>(jsonText, {});
       if (parsed.reply) {
         res.json({
-          reply: parsed.reply.trim(),
-          keyTakeaway: (parsed.keyTakeaway || '').trim(),
+          reply: stripMarkdownPlain(parsed.reply.trim()),
+          keyTakeaway: stripMarkdownPlain((parsed.keyTakeaway || '').trim()),
         });
         return;
       }
@@ -2248,7 +2413,7 @@ app.post('/api/memoir/compose', async (req, res) => {
           required: ['title', 'highlightLine', 'body'],
         },
         thinkingLevel: 'minimal',
-        timeoutMs: 9000,
+        timeoutMs: 12000,
       });
       const parsed = safeParseJson<{ title?: string; highlightLine?: string; body?: string }>(jsonText, {});
       const memCount = memories?.length || 0;
@@ -2257,9 +2422,9 @@ app.post('/api/memoir/compose', async (req, res) => {
       const summaryLine = `${memCount} ${memCount === 1 ? 'memory' : 'memories'} · ${gratCount} ${gratCount === 1 ? 'gratitude note' : 'gratitude notes'} · ${runTotal} ${runTotal === 1 ? 'run' : 'runs'}`;
       if (parsed.body) {
         res.json({
-          title: (parsed.title || `${period} — Quiet Momentum`).trim(),
-          highlightLine: (parsed.highlightLine || 'Even ordinary weeks leave traces worth keeping.').trim(),
-          body: parsed.body.trim(),
+          title: stripMarkdownPlain((parsed.title || `${period} — Quiet Momentum`).trim()),
+          highlightLine: stripMarkdownPlain((parsed.highlightLine || 'Even ordinary weeks leave traces worth keeping.').trim()),
+          body: stripMarkdownPlain(parsed.body.trim()),
           statsSummary: summaryLine,
         });
         return;
@@ -2298,10 +2463,10 @@ app.post('/api/letters/craft', async (req, res) => {
         systemInstruction:
           'Write with complete sincerity, specificity, and quiet emotional grace — zero greeting-card clichés, sounding unmistakably like a real human leaving their voice for someone they cherish.',
         thinkingLevel: 'minimal',
-        timeoutMs: 8000,
+        timeoutMs: 10000,
       });
       if (text) {
-        res.json({ text });
+        res.json({ text: stripMarkdownPlain(text) });
         return;
       }
     } catch {
@@ -2320,7 +2485,15 @@ app.post('/api/human/council', async (req, res) => {
   try {
     const { question, seats, humanStyle, memories, people, previousTurns, nickname } = req.body as {
       question?: string;
-      seats?: Array<{ id: string; mode: string; styleId: string; name?: string; speaker?: string; role?: string }>;
+      seats?: Array<{
+        id: string;
+        mode: string;
+        styleId: string;
+        name?: string;
+        speaker?: string;
+        role?: string;
+        customPrompt?: string;
+      }>;
       humanStyle?: string;
       memories?: string[];
       people?: PersonContextInput[];
@@ -2346,6 +2519,7 @@ app.post('/api/human/council', async (req, res) => {
       styleId: s.styleId || 'warm',
       name: (s.name || s.speaker || `Speaker ${idx + 1}`).trim(),
       role: (s.role || s.mode || 'Perspective').trim(),
+      customPrompt: typeof s.customPrompt === 'string' ? s.customPrompt.trim().slice(0, 600) : '',
     }));
     const memNote =
       Array.isArray(memories) && memories.length > 0
@@ -2368,7 +2542,9 @@ app.post('/api/human/council', async (req, res) => {
     const who = nickname?.trim() ? `Address them naturally as ${nickname.trim()} when fitting.` : '';
     const seatProfiles = tableSeats
       .map((s) => {
-        const persona = getSubPersonaPrompt(s.mode, s.styleId).replace(/\n/g, ' ').slice(0, 420);
+        const persona = s.customPrompt
+          ? s.customPrompt.replace(/\n/g, ' ').slice(0, 600)
+          : getSubPersonaPrompt(s.mode, s.styleId).replace(/\n/g, ' ').slice(0, 420);
         return `- seatId="${s.id}" speaker="${s.name}" (${s.role}): ${persona}`;
       })
       .join('\n');
@@ -2484,7 +2660,7 @@ app.post('/api/roots/craft', async (req, res) => {
           rootsStyle: (rootsStyle as 'bedtime') || 'bedtime',
         }),
         thinkingLevel: 'minimal',
-        timeoutMs: 9000,
+        timeoutMs: 13000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -2532,7 +2708,7 @@ app.post('/api/steward/advise', async (req, res) => {
           stewardStyle: (stewardStyle as 'calm') || 'calm',
         }),
         thinkingLevel: 'minimal',
-        timeoutMs: 9000,
+        timeoutMs: 13500,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -2566,7 +2742,7 @@ Give 4 short, numbered, plain-English steps they can read easily right now while
           groundStyle: (groundStyle as 'steady') || 'steady',
         }),
         thinkingLevel: 'minimal',
-        timeoutMs: 7500,
+        timeoutMs: 12000,
       });
       if (text) {
         res.json({ text: stripMarkdownPlain(text) });
@@ -2577,6 +2753,372 @@ Give 4 short, numbered, plain-English steps they can read easily right now while
     }
     res.json({
       text: `1. Stop and plant both feet flat on the floor.\n2. Breathe in through your nose for 4 seconds, then exhale slowly for 6 seconds.\n3. Name 3 solid things you can see right now.\n4. If this is a physical emergency, call your local emergency number immediately or tap one of your emergency contacts below.`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: getApiErrorMessage(err) });
+  }
+});
+
+// Camera / Photo Reader: translate menus, simplify bills, read medicine labels or letters in plain English
+app.post('/api/vision/read', async (req, res) => {
+  try {
+    const { imageBase64, mimeType, lens, targetLang, note } = req.body as {
+      imageBase64?: string;
+      mimeType?: string;
+      lens?: 'translate' | 'plain' | 'bill' | 'medicine' | 'read';
+      targetLang?: string;
+      note?: string;
+    };
+    const rawData = (imageBase64 || '').replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').trim();
+    if (!rawData) {
+      res.status(400).json({ error: 'Please capture or upload a clear photo first.' });
+      return;
+    }
+    const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+    const safeMime = allowedMimes.includes((mimeType || '').toLowerCase())
+      ? (mimeType as string).toLowerCase()
+      : 'image/jpeg';
+    const activeLens = lens || 'plain';
+    const langLabel = (targetLang || 'English').trim().slice(0, 40);
+    const lensInstructions: Record<string, string> = {
+      translate: `Translate all meaningful text in this image naturally into ${langLabel}, preserving context (e.g. menu items, signs, prices, warnings).`,
+      plain: 'Read the document or sign carefully and explain what it actually says in warm, crystal-clear everyday plain English.',
+      bill: 'Inspect this bill, invoice, receipt, or contract page. Highlight amounts due, due dates, recurring charges, hidden fees, auto-renewals, or surprising clauses.',
+      medicine: 'Read this medicine label, prescription, or care sheet carefully. List exact visible dosage instructions, timing, and warnings verbatim, and add a calm note to double-check with a pharmacist or doctor if anything is unclear or hard to read.',
+      read: 'Transcribe the key text cleanly in readable order and summarize what matters most at a glance.',
+    };
+    const extraNote = note?.trim() ? `\nThe user specifically asks: "${note.trim().slice(0, 300)}"` : '';
+
+    const interaction = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: [
+          { type: 'image', mime_type: safeMime, data: rawData },
+          {
+            type: 'text',
+            text: `${lensInstructions[activeLens] || lensInstructions.plain}${extraNote}
+
+Rules:
+- Read ONLY what is visibly present in the image; if a word or number is blurry or cut off, say so plainly instead of guessing.
+- Plain everyday words only, zero markdown symbols (*, #, **).
+- Keep spokenText to 2-4 crisp natural sentences someone can listen to comfortably while holding their phone.
+Return JSON with keys: title, plainSummary, keyPoints (array of short strings), redFlags (array of warnings/gotchas, empty if none), questionsToAsk (array of 0-3 smart follow-up questions), spokenText.`,
+          },
+        ],
+        system_instruction:
+          'You are Plaus Vision Reader by Plaus.Production — calm, accurate, fiercely helpful with real-world photos, bills, menus, letters, and labels. Never mention models, prompts, or automated systems.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              plainSummary: { type: 'string' },
+              keyPoints: { type: 'array', items: { type: 'string' } },
+              redFlags: { type: 'array', items: { type: 'string' } },
+              questionsToAsk: { type: 'array', items: { type: 'string' } },
+              spokenText: { type: 'string' },
+            },
+            required: ['title', 'plainSummary', 'keyPoints', 'redFlags', 'questionsToAsk', 'spokenText'],
+          },
+        },
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 20000)),
+    ]);
+
+    const parsed = safeParseJson<{
+      title?: string;
+      plainSummary?: string;
+      keyPoints?: string[];
+      redFlags?: string[];
+      questionsToAsk?: string[];
+      spokenText?: string;
+    }>(interaction.output_text || '', {});
+
+    if (!parsed.plainSummary) {
+      res.status(502).json({
+        error: 'I could not read that image clearly. Try brighter light and a closer, steadier frame.',
+      });
+      return;
+    }
+
+    res.json({
+      title: stripMarkdownPlain((parsed.title || 'Photo reading').trim()),
+      plainSummary: stripMarkdownPlain(parsed.plainSummary.trim()),
+      keyPoints: (parsed.keyPoints || []).slice(0, 8).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+      redFlags: (parsed.redFlags || []).slice(0, 6).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+      questionsToAsk: (parsed.questionsToAsk || []).slice(0, 4).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+      spokenText: stripMarkdownPlain((parsed.spokenText || parsed.plainSummary).trim()),
+    });
+  } catch (err) {
+    console.warn('Vision read error:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: getApiErrorMessage(err) });
+  }
+});
+
+// Quiet Call Whisper Mode: instant calm reply phrases during live tense calls or meetings
+app.post('/api/whisper/coach', async (req, res) => {
+  try {
+    const { scenario, lastSaid, goal, context } = req.body as {
+      scenario?: string;
+      lastSaid?: string;
+      goal?: string;
+      context?: string;
+    };
+    const heard = (lastSaid || '').trim();
+    if (!heard) {
+      res.status(400).json({ error: 'Type or paste what they just said.' });
+      return;
+    }
+    const cleanScenario = (scenario || 'Tough call').trim().slice(0, 80);
+    const cleanGoal = (goal || 'Stay calm, clear, and protect my peace').trim().slice(0, 180);
+    const cleanContext = (context || '').trim().slice(0, 300);
+
+    try {
+      const jsonText = await runPlausText({
+        input: `Someone is on a live ${cleanScenario} right now and just heard:
+"${heard.slice(0, 500)}"
+Their goal: ${cleanGoal}
+${cleanContext ? `Extra context: ${cleanContext}` : ''}
+
+Give EXACTLY 3 natural spoken replies they can say aloud right now without sounding scripted or stiff:
+1. tone: "Calm & Firm"
+2. tone: "Warm & Diplomatic"
+3. tone: "Short & Direct"
+Keep each phrase 1-2 crisp, speakable sentences (max 32 words each). Plain text only, no quotes wrapping them, no markdown.
+Also include a 1-sentence "tip" on voice pace, pause, or posture.
+Return JSON only with keys: options (array of { tone, phrase }), tip.`,
+        systemInstruction:
+          'You are Plaus Whisper by Plaus.Production — a quiet, poised human ear helping someone navigate a hard live conversation with grace, leverage, and calm nerve.',
+        schema: {
+          type: 'object',
+          properties: {
+            options: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  tone: { type: 'string' },
+                  phrase: { type: 'string' },
+                },
+                required: ['tone', 'phrase'],
+              },
+            },
+            tip: { type: 'string' },
+          },
+          required: ['options', 'tip'],
+        },
+        thinkingLevel: 'minimal',
+        timeoutMs: 14000,
+      });
+      const parsed = safeParseJson<{
+        options?: Array<{ tone?: string; phrase?: string }>;
+        tip?: string;
+      }>(jsonText, {});
+      if (Array.isArray(parsed.options) && parsed.options.length > 0) {
+        res.json({
+          options: parsed.options.slice(0, 3).map((o, i) => ({
+            tone: stripMarkdownPlain((o.tone || ['Calm & Firm', 'Warm & Diplomatic', 'Short & Direct'][i] || 'Calm').trim()),
+            phrase: stripMarkdownPlain((o.phrase || '').trim()),
+          })),
+          tip: stripMarkdownPlain((parsed.tip || 'Pause two full seconds before speaking — calm silence gives you the room.').trim()),
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('Whisper coach fallback:', err instanceof Error ? err.message : err);
+    }
+
+    res.json({
+      options: [
+        {
+          tone: 'Calm & Firm',
+          phrase: 'I hear your point, and I need to take a day to look at the full details before I commit to that.',
+        },
+        {
+          tone: 'Warm & Diplomatic',
+          phrase: 'Thank you for bringing that up — let us both pause for a moment so we can find a fair path that works.',
+        },
+        {
+          tone: 'Short & Direct',
+          phrase: 'I cannot say yes right now. Can we confirm the exact numbers in writing first?',
+        },
+      ],
+      tip: 'Pause two full seconds and exhale slowly before you answer — unhurried silence holds your power.',
+    });
+  } catch (err) {
+    res.status(500).json({ error: getApiErrorMessage(err) });
+  }
+});
+
+// Bedtime Story Radio: slow, soothing spoken prose crafted for quiet listening & sleep
+app.post('/api/bedtime/story', async (req, res) => {
+  try {
+    const { audience, name, theme, tone } = req.body as {
+      audience?: 'adult' | 'child' | 'nature' | 'memoir';
+      name?: string;
+      theme?: string;
+      tone?: string;
+    };
+    const kind = audience || 'adult';
+    const listener = (name || '').trim().slice(0, 40);
+    const motif = (theme || 'a quiet train gliding past lantern-lit hills in gentle rain').trim().slice(0, 200);
+    const mood = (tone || 'hushed, warm, unhurried').trim().slice(0, 80);
+
+    const audienceNotes: Record<string, string> = {
+      adult: 'A serene, atmospheric, grounded sleep story for an adult whose mind needs to let go of the day. Zero sudden drama or loud conflict.',
+      child: 'A tender, cozy, gentle bedtime story for a child filled with soft sensory wonders, kind creatures, and a reassuring sleepy ending.',
+      nature: 'A slow, richly sensory nature walk at twilight — soft wind, cool pine, distant shoreline, settling birds, and fading dusk light.',
+      memoir: 'A warm, nostalgic fictional vignette of a peaceful evening kitchen, old songs, warm tea, family laughter drifting quiet as lamps dim.',
+    };
+
+    try {
+      const jsonText = await runPlausText({
+        input: `Write a deeply soothing bedtime story designed to be read aloud slowly right before sleep.
+Audience: ${audienceNotes[kind] || audienceNotes.adult}
+${listener ? `Gently weave in the name "${listener}" softly if natural.` : ''}
+Theme/setting: ${motif}
+Tone: ${mood}
+
+Rules:
+- Length: roughly 360 to 460 words.
+- Pacing: calm flowing paragraphs with gentle rhythm and sensory warmth (sounds, warmth, breath, dim golden light).
+- Ending: gradually slow down, soften, and leave the listener resting peacefully.
+- Plain prose ONLY: zero markdown, zero bullets, zero asterisks, zero stage directions.
+Return JSON with keys: title, story.`,
+        systemInstruction:
+          'You are Plaus Bedtime Radio by Plaus.Production — a late-night storyteller with the unhurried warmth of a calm radio voice in a softly lit room.',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            story: { type: 'string' },
+          },
+          required: ['title', 'story'],
+        },
+        thinkingLevel: 'low',
+        timeoutMs: 22000,
+      });
+      const parsed = safeParseJson<{ title?: string; story?: string }>(jsonText, {});
+      if (parsed.story && parsed.story.trim().length > 80) {
+        res.json({
+          title: stripMarkdownPlain((parsed.title || 'A Quiet Evening').trim()),
+          story: stripMarkdownPlain(parsed.story.trim()),
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('Bedtime story fallback:', err instanceof Error ? err.message : err);
+    }
+
+    res.json({
+      title: 'Lanterns by the Quiet Harbor',
+      story: `Somewhere beyond the last busy street, evening settles over a small harbor like a wool blanket. The water barely speaks, only brushing the wooden posts with a soft, patient rhythm. One by one, the windows above the bakery glow warm amber, then turn low, keeping just enough light for the street to rest.
+
+Down along the pier, a lantern swings slowly in the cool night breeze. The scent of rain lingers faintly on the stone steps, mixed with the gentle cedar smell of moored boats resting side by side. Nothing is asked of them until morning. Nothing is rushing.
+
+High above the harbor, thin clouds drift past a pale crescent moon, unveiling quiet clusters of stars. Far in the distance, a ferry horn lets out a low, soft sigh that dissolves quickly into the mist, leaving the silence even warmer than before.
+
+Back inside a small upstairs room, a kettle has cooled, curtains stir gently by the cracked window, and the day’s unfinished thoughts fold themselves away neatly like letters tied with twine. Each breath enters easily, cool and unhurried, and leaves just a little slower than the one before.
+
+Let your shoulders soften against the pillow. Let the lantern keep watch over the quiet water. Tomorrow will wait patiently outside the door until the first soft grey of dawn, and tonight there is nowhere else you need to be.`,
+    });
+  } catch (err) {
+    res.status(500).json({ error: getApiErrorMessage(err) });
+  }
+});
+
+// Plain-English Bill & Contract Checker: spot hidden fees, traps, obligations & draft calm pushback
+app.post('/api/doc/check', async (req, res) => {
+  try {
+    const { text, docKind } = req.body as {
+      text?: string;
+      docKind?: 'bill' | 'lease' | 'medical' | 'contract' | 'general';
+    };
+    const raw = (text || '').trim().slice(0, 8000);
+    if (raw.length < 15) {
+      res.status(400).json({ error: 'Paste at least a sentence or two of the bill, lease, or contract.' });
+      return;
+    }
+    const kind = docKind || 'general';
+    const focusNote: Record<string, string> = {
+      bill: 'Focus on total due, due dates, late fees, duplicate or vague line items, and auto-pay terms.',
+      lease: 'Focus on rent increases, deposit return traps, repair duties, guest/pet limits, notice periods, and early exit penalties.',
+      medical: 'Focus on patient responsibility, billing codes/out-of-network notes, itemized errors to check, and financial assistance rights.',
+      contract: 'Focus on automatic renewals, exclusivity, IP ownership, termination penalties, payment delays, and liability imbalance.',
+      general: 'Focus on plain-English meaning, hidden obligations, deadlines, and unfair surprises.',
+    };
+
+    try {
+      const jsonText = await runPlausText({
+        input: `Inspect this ${kind} text carefully in plain, grounded everyday English (${focusNote[kind] || focusNote.general}).
+Do not invent numbers or legal facts that aren't in the text. Mention calmly that this is a plain-English reading aid, not formal legal or medical advice.
+
+Text:
+"""${raw}"""
+
+Return JSON with keys:
+- title (short clear label)
+- summary (2-3 plain sentences explaining what this really means)
+- whatYouOweOrCommit (array of short bullet strings listing exact numbers, dates, or duties mentioned)
+- redFlags (array of short strings highlighting traps, vague charges, unfair clauses, or missing info)
+- questionsToAsk (array of 2-4 crisp questions to ask the sender/landlord/provider)
+- suggestedReply (a short, calm, firm message you can copy and send asking for clarification or fairness)
+Plain text only inside every field — zero markdown.`,
+        systemInstruction:
+          'You are Plaus Plain Check by Plaus.Production — sharp, protective, calm, translating dense paperwork into clear everyday language.',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            summary: { type: 'string' },
+            whatYouOweOrCommit: { type: 'array', items: { type: 'string' } },
+            redFlags: { type: 'array', items: { type: 'string' } },
+            questionsToAsk: { type: 'array', items: { type: 'string' } },
+            suggestedReply: { type: 'string' },
+          },
+          required: ['title', 'summary', 'whatYouOweOrCommit', 'redFlags', 'questionsToAsk', 'suggestedReply'],
+        },
+        thinkingLevel: 'low',
+        timeoutMs: 20000,
+      });
+      const parsed = safeParseJson<{
+        title?: string;
+        summary?: string;
+        whatYouOweOrCommit?: string[];
+        redFlags?: string[];
+        questionsToAsk?: string[];
+        suggestedReply?: string;
+      }>(jsonText, {});
+      if (parsed.summary) {
+        res.json({
+          title: stripMarkdownPlain((parsed.title || 'Plain-English check').trim()),
+          summary: stripMarkdownPlain(parsed.summary.trim()),
+          whatYouOweOrCommit: (parsed.whatYouOweOrCommit || []).slice(0, 8).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+          redFlags: (parsed.redFlags || []).slice(0, 8).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+          questionsToAsk: (parsed.questionsToAsk || []).slice(0, 5).map((s) => stripMarkdownPlain(String(s).trim())).filter(Boolean),
+          suggestedReply: stripMarkdownPlain((parsed.suggestedReply || '').trim()),
+        });
+        return;
+      }
+    } catch (err) {
+      console.warn('Doc check fallback:', err instanceof Error ? err.message : err);
+    }
+
+    res.json({
+      title: 'Quick plain-English review',
+      summary: 'I could not complete the full deep scan right now. Before agreeing or paying, verify the exact total, renewal window, and any vague line items in writing.',
+      whatYouOweOrCommit: ['Double-check total amount, due date, and automatic renewal clauses before signing or paying.'],
+      redFlags: ['Watch for open-ended fees, short cancellation notice windows, or unclear repair/refund responsibility.'],
+      questionsToAsk: [
+        'Can you send an itemized breakdown of every fee included in this total?',
+        'What is the exact notice window and cost to cancel or exit early?',
+      ],
+      suggestedReply:
+        'Thank you for sending this over. Before I confirm, could you please share an itemized breakdown and confirm the cancellation or renewal terms in writing?',
     });
   } catch (err) {
     res.status(500).json({ error: getApiErrorMessage(err) });
@@ -2646,7 +3188,7 @@ app.post('/api/dump/sort', async (req, res) => {
         res.json({
           rawText,
           reflection: parsed.reflection.trim(),
-          mood: parsed.mood || detectEmotionSimple(rawText),
+          mood: parsed.mood || fallbackToneFromText(rawText).emotion,
           tasks: Array.isArray(parsed.tasks) ? parsed.tasks.slice(0, 5) : [],
           memories: Array.isArray(parsed.memories) ? parsed.memories.slice(0, 3) : [],
           gratitude: (parsed.gratitude || '').trim(),
@@ -2659,7 +3201,7 @@ app.post('/api/dump/sort', async (req, res) => {
     res.json({
       rawText,
       reflection: 'Everything you poured out makes sense. Pick just the single lightest next step below and let the rest wait until tomorrow.',
-      mood: detectEmotionSimple(rawText),
+      mood: fallbackToneFromText(rawText).emotion,
       tasks: [rawText.slice(0, 90)],
       memories: [],
       gratitude: '',
@@ -2688,10 +3230,10 @@ app.post('/api/bridge/idiom', async (req, res) => {
         input: `Unpack the real-life human meaning, warmth, formality, and any idiom/slang nuance of this phrase (source "${sourceLang || 'auto'}" -> target "${targetLang || 'target'}"):\nOriginal: "${phrase || ''}"\nTranslated: "${text}"\nKeep it super clear in 2-3 short plain sentences.`,
         systemInstruction: 'You are Plaus Bridge Cultural Decoder. Explain subtle tone, elder respect, slang, or idioms so two people genuinely understand each other.',
         thinkingLevel: 'minimal',
-        timeoutMs: 7000,
+        timeoutMs: 9000,
       });
       if (explanation) {
-        res.json({ explanation });
+        res.json({ explanation: stripMarkdownPlain(explanation) });
         return;
       }
     } catch {
@@ -2873,7 +3415,7 @@ app.post('/api/circles/:id/game', async (req, res) => {
           required: ['prompt'],
         },
         thinkingLevel: 'minimal',
-        timeoutMs: 6000,
+        timeoutMs: 8500,
       });
       parsed = safeParseJson(raw, {});
     } catch {
@@ -2885,8 +3427,8 @@ app.post('/api/circles/:id/game', async (req, res) => {
       author: hostName ? `Game Host (${hostName})` : 'Game Host',
       kind: 'game',
       gameKind: kind,
-      text: parsed.prompt || fb.prompt,
-      gameAnswer: parsed.answer || fb.answer || undefined,
+      text: stripMarkdownPlain(parsed.prompt || fb.prompt),
+      gameAnswer: parsed.answer || fb.answer ? stripMarkdownPlain(parsed.answer || fb.answer || '') : undefined,
     });
     if (!saved) {
       res.status(404).json({ error: 'Circle not found.' });
@@ -3058,7 +3600,7 @@ Return JSON with: greeting (1 warm sentence), reflectionPrompt (1 grounded quest
             required: ['greeting', 'reflectionPrompt', 'encouragement', 'spokenScript'],
           },
           thinkingLevel: 'minimal',
-          timeoutMs: 4800,
+          timeoutMs: 8500,
         });
         parsed = safeParseJson(raw, {});
       } catch {
@@ -3067,12 +3609,12 @@ Return JSON with: greeting (1 warm sentence), reflectionPrompt (1 grounded quest
 
       res.json({
         kind: 'morning',
-        greeting: parsed.greeting || fallbackGreeting,
+        greeting: stripMarkdownPlain(parsed.greeting || fallbackGreeting),
         weatherSummary: weather?.summary || (city ? `${city}: Clear skies ahead — open Day settings anytime to update your city.` : undefined),
         topHeadlines,
-        reflectionPrompt: parsed.reflectionPrompt || fallbackReflection,
-        encouragement: parsed.encouragement || fallbackEncouragement,
-        spokenScript: parsed.spokenScript || fallbackScript,
+        reflectionPrompt: stripMarkdownPlain(parsed.reflectionPrompt || fallbackReflection),
+        encouragement: stripMarkdownPlain(parsed.encouragement || fallbackEncouragement),
+        spokenScript: stripMarkdownPlain(parsed.spokenScript || fallbackScript),
         generatedAt: now.toISOString(),
       });
       return;
@@ -3112,7 +3654,7 @@ Return JSON: greeting, reflectionPrompt, encouragement, spokenScript (gentle 30-
           required: ['greeting', 'reflectionPrompt', 'encouragement', 'spokenScript'],
         },
         thinkingLevel: 'minimal',
-        timeoutMs: 4500,
+        timeoutMs: 8000,
       });
       parsed = safeParseJson(raw, {});
     } catch {
@@ -3121,10 +3663,10 @@ Return JSON: greeting, reflectionPrompt, encouragement, spokenScript (gentle 30-
 
     res.json({
       kind: 'evening',
-      greeting: parsed.greeting || fallbackEvening.greeting,
-      reflectionPrompt: parsed.reflectionPrompt || fallbackEvening.reflectionPrompt,
-      encouragement: parsed.encouragement || fallbackEvening.encouragement,
-      spokenScript: parsed.spokenScript || fallbackEvening.spokenScript,
+      greeting: stripMarkdownPlain(parsed.greeting || fallbackEvening.greeting),
+      reflectionPrompt: stripMarkdownPlain(parsed.reflectionPrompt || fallbackEvening.reflectionPrompt),
+      encouragement: stripMarkdownPlain(parsed.encouragement || fallbackEvening.encouragement),
+      spokenScript: stripMarkdownPlain(parsed.spokenScript || fallbackEvening.spokenScript),
       generatedAt: now.toISOString(),
     });
   } catch (err) {
@@ -3152,6 +3694,11 @@ app.post('/api/sync/:code/push', (req, res) => {
   const payload = (req.body?.payload || {}) as Record<string, unknown>;
   const space = upsertSyncSpace(req.params.code, payload);
   res.json({ code: space.code, updatedAt: space.updatedAt });
+});
+
+// Return clean JSON 404 for unknown /api/* routes instead of SPA HTML
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found.' });
 });
 
 // Mount Vite in dev or static dist in production
