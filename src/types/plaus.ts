@@ -190,6 +190,42 @@ export type EmotionState =
   | 'curious'
   | 'hopeful';
 
+export type ToneNuance =
+  | 'broken'
+  | 'grieving'
+  | 'lonely'
+  | 'numb'
+  | 'overwhelmed'
+  | 'anxious'
+  | 'tired'
+  | 'hurt'
+  | 'angry'
+  | 'sarcastic'
+  | 'playful'
+  | 'exaggerating'
+  | 'vigorous'
+  | 'proud'
+  | 'happy'
+  | 'warm'
+  | 'hopeful'
+  | 'steady';
+
+export type ToneAuthenticity = 'genuine' | 'playful' | 'masked' | 'mixed' | 'distressed';
+
+export type ToneEnergy = 'low' | 'steady' | 'high' | 'charged';
+
+export interface ToneReading {
+  emotion: EmotionState;
+  nuance: ToneNuance;
+  authenticity: ToneAuthenticity;
+  energy: ToneEnergy;
+  vocalCues: string;
+  guidance: string;
+  label: string;
+  needsCare: boolean;
+  source: 'audio' | 'text' | 'live';
+}
+
 export type MusicVibeId =
   | 'midnight-vinyl'
   | 'rainy-window'
@@ -614,6 +650,22 @@ export interface MedicalSafetyCard {
   countryHint: string;
 }
 
+export type SoundLayerId = 'rain' | 'hearth' | 'vinyl' | 'breeze';
+
+export type SoundLayerMix = Record<SoundLayerId, number>;
+
+export interface CustomPersona {
+  id: string;
+  name: string;
+  role: string;
+  baseMode: ModeId;
+  tone: string;
+  honesty: 'gentle' | 'balanced' | 'radical';
+  focusRules: string;
+  accentHex: string;
+  createdAt: string;
+}
+
 export interface HumanSeat {
   id: string;
   mode: ModeId;
@@ -621,6 +673,7 @@ export interface HumanSeat {
   name: string;
   role: string;
   accentHex: string;
+  customPrompt?: string;
 }
 
 export interface HumanCouncilTurn {
@@ -670,6 +723,8 @@ export interface ToolActionEvent {
     | 'play_music'
     | 'stop_music'
     | 'switch_mode'
+    | 'add_task'
+    | 'log_mood'
     | 'calculate_expression'
     | 'save_note'
     | 'post_circle_spark'
@@ -930,3 +985,171 @@ export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
   joke: 'Inside Jokes',
   care: 'Care & Health',
 };
+
+const STYLE_STARTERS: Partial<Record<string, string[]>> = {
+  'friend:funny': [
+    'Make me laugh right now',
+    'Roast my phone habits gently',
+    'Give me a wild shower thought',
+  ],
+  'friend:latenight': [
+    'I can’t sleep — sit with me',
+    'Ask me an honest 2 AM question',
+    'Play soft midnight vinyl',
+  ],
+  'friend:sarcastic': [
+    'Narrate my Monday like a tragedy',
+    'Give me dry wit on adulting',
+    'Roast the phrase “let’s circle back”',
+  ],
+  'friend:grandparent': [
+    'Put this hard week in long view',
+    'Tell me a quiet story about patience',
+    'Remind me what actually matters',
+  ],
+  'friend:curiosity': [
+    'Drop a mind-bending ocean fact',
+    'Tell me a weird history twist',
+    'Give me a late-night rabbit hole',
+  ],
+  'work:straightforward': [
+    'Cut the fluff from my week',
+    'Tell me the hard truth about my plan',
+    'What am I probably avoiding?',
+  ],
+  'work:negotiator': [
+    'Help me ask for a higher raise',
+    'Script a pushback on a late client',
+    'How do I counter a lowball offer?',
+  ],
+  'work:architect': [
+    'Find the real bottleneck in my plan',
+    'Stress-test my rollout sequence',
+    'Map second-order risks before I ship',
+  ],
+  'work:plainspeak': [
+    'Translate this dense term simply',
+    'Spot the catch in this contract line',
+    'Explain it like I have 10 seconds',
+  ],
+  'coach:runner': [
+    'Cue my pacing for an easy 5K',
+    'Give me a crisp 3-min warm-up',
+    'How do I recover after a long run?',
+  ],
+  'coach:chef': [
+    'What can I cook in 15 minutes?',
+    'Rescue eggs, rice, and veggies',
+    'Give me a cozy high-protein bowl',
+  ],
+  'heart:repair': [
+    'Write a zero-defensive apology',
+    'Help me open a tense talk calmly',
+    'What hurt underneath that argument?',
+  ],
+  'heart:boundary': [
+    'Help me say no without guilt',
+    'Set a calm boundary with family',
+    'Short script to protect my weekend',
+  ],
+  'haven:grief': [
+    'Sit with me while I miss someone',
+    'Help me honor a hard memory softly',
+    'No fixing — just stay here quietly',
+  ],
+  'haven:nightwatch': [
+    'Quiet my looping 3 AM thoughts',
+    'Play rainy window and talk softly',
+    'Help me put tomorrow down',
+  ],
+  'craft:lyrics': [
+    'Give me a fresh 8-line song hook',
+    'Write about leaving without saying bye',
+    'Sharpen a verse that feels flat',
+  ],
+  'craft:wanderer': [
+    'Sketch a soulful 24 hours in Lisbon',
+    'Plan a quiet coffee-and-train day',
+    'Give me a slow weekend escape vibe',
+  ],
+  'roots:elder': [
+    '6 questions to ask my grandparent',
+    'Help me capture a family recipe story',
+    'Warm prompt for Sunday dinner',
+  ],
+  'steward:negotiator': [
+    'Script asking to lower my rent',
+    'Help me negotiate a medical bill',
+    'How should I quote a higher fee?',
+  ],
+  'ground:anchor': [
+    'Walk me through 5-4-3-2-1 right now',
+    'Slow my breathing with me',
+    'Keep it simple — one steady step',
+  ],
+};
+
+const MODE_DEFAULT_STARTERS: Record<ModeId, string[]> = {
+  friend: [
+    'Tell me something honest today',
+    'Add a small task to my day',
+    'Play something calm for the background',
+  ],
+  human: [
+    'Should I stay or make a bold change?',
+    'Weigh my heart vs my practical side',
+    'Help me choose between two good paths',
+  ],
+  work: [
+    'Break down my hardest goal right now',
+    'Spot the blind spots in my plan',
+    'Rewrite a tense email clearly',
+  ],
+  coach: [
+    'Build a realistic 15-min win today',
+    'Help me lock in one tiny habit',
+    'Quick evening sleep reset',
+  ],
+  steward: [
+    'Can I afford this without stressing?',
+    'Split my paycheck calmly',
+    'Where can I trim without losing joy?',
+  ],
+  news: [
+    'What happened today in the world?',
+    'Give me yesterday’s top verified news',
+    'How does the latest economy shift hit home?',
+  ],
+  heart: [
+    'Write words that sound genuinely like me',
+    'Help me repair a rough conversation',
+    'Give me one deep question for tonight',
+  ],
+  roots: [
+    'Tell a soft bedtime story tonight',
+    'Explain this homework patiently',
+    'Give me 6 questions for an elder',
+  ],
+  haven: [
+    'Hold quiet space — don’t fix it yet',
+    'Help me untangle what’s weighing on me',
+    'Play rain and let’s breathe slowly',
+  ],
+  craft: [
+    'Break my blank page with a bold spark',
+    'Tighten a rough paragraph cleanly',
+    'Give me 3 unexpected story twists',
+  ],
+  ground: [
+    'Help me slow my breathing right now',
+    'Walk me through grounding step by step',
+    'Keep me calm while I sort this out',
+  ],
+};
+
+export function getStarterPrompts(mode: ModeId, styleId?: string): string[] {
+  if (styleId && STYLE_STARTERS[`${mode}:${styleId}`]) {
+    return STYLE_STARTERS[`${mode}:${styleId}`]!;
+  }
+  return MODE_DEFAULT_STARTERS[mode] || MODE_DEFAULT_STARTERS.friend;
+}
