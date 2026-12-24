@@ -1,5 +1,5 @@
 // Plaus.Production offline app-shell cache
-const CACHE_NAME = 'plaus-shell-v2';
+const CACHE_NAME = 'plaus-shell-v3';
 const SHELL_URLS = [
   '/',
   '/index.html',
