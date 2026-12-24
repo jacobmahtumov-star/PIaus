@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   CalendarClock,
+  Camera,
   Car,
   ChevronLeft,
   ChevronRight,
   Command,
+  Ear,
   Globe2,
   Headphones,
   LayoutGrid,
@@ -53,6 +55,10 @@ import { GroundSuite } from './components/modes/GroundSuite';
 import { CarWalkModal } from './components/CarWalkModal';
 import { ModeDirectoryModal } from './components/ModeDirectoryModal';
 import { WelcomeModal } from './components/WelcomeModal';
+import { PhotoReaderModal, type PhotoLensId } from './components/PhotoReaderModal';
+import { CallWhisperModal } from './components/CallWhisperModal';
+import { BedtimeRadioModal } from './components/BedtimeRadioModal';
+import { CustomPersonaModal } from './components/CustomPersonaModal';
 import { OfflineBanner, PWAInstallButton } from './components/PWAControls';
 import { musicEngine } from './audio/ambientMusicEngine';
 import {
@@ -63,6 +69,8 @@ import {
   setGlobalAudioSinkId,
   stopWavPlayback,
 } from './audio/voiceClient';
+import { LiveProsodyTracker } from './audio/prosodyAnalyzer';
+import { getCompanionLivingState } from './utils/livingPresence';
 import {
   playModeShiftChime,
   playPulseChime,
@@ -83,6 +91,7 @@ import {
   LANGUAGE_OPTIONS,
   MODE_META,
   getModeGroup,
+  getStarterPrompts,
   MUSIC_VIBES,
   NEWS_STYLES,
   ROOTS_STYLES,
@@ -96,6 +105,7 @@ import {
   type ConversationArchiveItem,
   type ConversationLine,
   type CraftStyleId,
+  type CustomPersona,
   type CustomVoiceProfile,
   type EmotionState,
   type FriendStyleId,
@@ -128,6 +138,7 @@ import {
   type SavedPlaceItem,
   type StewardStyleId,
   type StudioVoice,
+  type ToneReading,
   type ToolActionEvent,
   type VoiceDumpEntry,
   type WorkStyleId,
@@ -396,7 +407,6 @@ export default function App() {
   const [bridgeSavedPhrases, setBridgeSavedPhrases] = useState<SavedBridgePhrase[]>(
     initial.bridgeSavedPhrases
   );
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [emotion, setEmotion] = useState<EmotionState>('calm');
   const [nickname, setNickname] = useState(initial.nickname);
   const [pronouns, setPronouns] = useState(initial.pronouns);
@@ -455,6 +465,18 @@ export default function App() {
   const [textSize, setTextSize] = useState<'normal' | 'large'>(initial.textSize);
   const [voiceSpeed, setVoiceSpeed] = useState<number>(initial.voiceSpeed);
   const [reduceMotion, setReduceMotion] = useState<boolean>(initial.reduceMotion);
+  const [toneSenseEnabled, setToneSenseEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('plaus_tone_sense_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [toneReading, setToneReading] = useState<ToneReading | null>(null);
+  const [tonePulseKey, setTonePulseKey] = useState(0);
+  const [liveProsodyHint, setLiveProsodyHint] = useState<string>('');
+  const prosodyTrackerRef = useRef<LiveProsodyTracker>(new LiveProsodyTracker());
 
   // Overlays: Rituals, Quick Palette, Guided Breathing, Steady Moment, Thread Drawer
   const [ritualKind, setRitualKind] = useState<'morning' | 'evening' | null>(null);
@@ -464,7 +486,41 @@ export default function App() {
   const [threadOpen, setThreadOpen] = useState(false);
   const [carWalkOpen, setCarWalkOpen] = useState(false);
   const [modeDirOpen, setModeDirOpen] = useState(false);
+  const [photoReaderOpen, setPhotoReaderOpen] = useState(false);
+  const [photoReaderLens, setPhotoReaderLens] = useState<PhotoLensId>('plain');
+  const [whisperOpen, setWhisperOpen] = useState(false);
+  const [whisperScenario, setWhisperScenario] = useState('Salary / raise talk');
+  const [bedtimeOpen, setBedtimeOpen] = useState(false);
+  const [personaCreatorOpen, setPersonaCreatorOpen] = useState(false);
+  const [customPersonas, setCustomPersonas] = useState<CustomPersona[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('plaus_custom_personas_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [dictating, setDictating] = useState(false);
+
+  const openPhotoReader = useCallback((lens: PhotoLensId = 'plain') => {
+    setPhotoReaderLens(lens);
+    setPhotoReaderOpen(true);
+  }, []);
+
+  const openWhisper = useCallback((scenario = 'Salary / raise talk') => {
+    setWhisperScenario(scenario);
+    setWhisperOpen(true);
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('plaus_custom_personas_v1', JSON.stringify(customPersonas));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [customPersonas]);
 
   // Clock & Reminder alerts
   const [currentTime, setCurrentTime] = useState(() => new Date());
@@ -501,6 +557,9 @@ export default function App() {
   const languageRef = useRef(language);
   const practiceRef = useRef(practiceLanguage);
   const memoriesRef = useRef(memories);
+  const lovedPeopleRef = useRef(lovedPeople);
+  const prioritiesRef = useRef(priorities);
+  const moodHistoryRef = useRef(moodHistory);
   const activeVoicesRef = useRef(activeVoicesByMode);
   const voiceSpeedRef = useRef(voiceSpeed);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
@@ -527,6 +586,9 @@ export default function App() {
   languageRef.current = language;
   practiceRef.current = practiceLanguage;
   memoriesRef.current = memories;
+  lovedPeopleRef.current = lovedPeople;
+  prioritiesRef.current = priorities;
+  moodHistoryRef.current = moodHistory;
   activeVoicesRef.current = activeVoicesByMode;
   voiceSpeedRef.current = voiceSpeed;
 
@@ -535,13 +597,6 @@ export default function App() {
     window.setTimeout(() => {
       setToastMsg((cur) => (cur === text ? null : cur));
     }, 3600);
-  }, []);
-
-  // Case A Google Maps demo key quota listener
-  useEffect(() => {
-    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
   // Apply comfort & accessibility classes cleanly to document root
@@ -908,11 +963,15 @@ export default function App() {
   const handleResetAllData = useCallback(() => {
     try {
       window.localStorage.removeItem(STORAGE_KEY);
+      window.localStorage.removeItem('plaus_human_turns_v1');
+      window.localStorage.removeItem('plaus_custom_personas_v1');
     } catch {
       // Ignore storage errors
     }
+    setCustomPersonas([]);
     stopWavPlayback();
     musicEngine.stop();
+    musicEngine.stopLayers();
     setPlayingVibe(null);
     setIsMusicPlaying(false);
     setNickname('');
@@ -968,6 +1027,14 @@ export default function App() {
     setTextSize('normal');
     setVoiceSpeed(1);
     setReduceMotion(false);
+    setToneSenseEnabled(true);
+    setToneReading(null);
+    setLiveProsodyHint('');
+    try {
+      window.localStorage.removeItem('plaus_tone_sense_v1');
+    } catch {
+      // Ignore storage errors
+    }
     setOnboarded(false);
     setWelcomeOpen(true);
     setNavTab('talk');
@@ -1378,6 +1445,35 @@ export default function App() {
           ]);
           showToast(`Remembered: ${memText}`);
         }
+      } else if (action.type === 'add_task') {
+        const taskText = String(p.text || '').trim();
+        if (taskText) {
+          setPriorities((prev) => [
+            { id: `p_${Date.now()}`, text: taskText, done: false, createdAt: new Date().toISOString() },
+            ...prev,
+          ]);
+          showToast(`Added task: ${taskText}`);
+        }
+      } else if (action.type === 'log_mood') {
+        const rawEmotion = String(p.emotion || 'calm').toLowerCase();
+        const validEmotion = (
+          ['calm', 'warm', 'joyful', 'reflective', 'anxious', 'tired', 'focused', 'curious', 'hopeful'].includes(rawEmotion)
+            ? rawEmotion
+            : 'calm'
+        ) as EmotionState;
+        const note = typeof p.note === 'string' && p.note.trim() ? p.note.trim() : undefined;
+        setEmotion(validEmotion);
+        setMoodHistory((prev) => [
+          {
+            id: `mood_${Date.now()}`,
+            emotion: validEmotion,
+            note,
+            dateKey: todayDateKey(),
+            timestamp: new Date().toISOString(),
+          },
+          ...prev,
+        ].slice(0, 90));
+        showToast(`Checked in as ${EMOTION_LABELS[validEmotion]}`);
       }
     },
     [showToast]
@@ -1401,8 +1497,35 @@ export default function App() {
       pcmQueueRef.current.clear();
     }
     stopWavPlayback();
+    prosodyTrackerRef.current.reset();
+    setLiveProsodyHint('');
     setVoiceState('idle');
   }, []);
+
+  // Poll on-device vocal prosody gently during live hands-free listening
+  useEffect(() => {
+    if (voiceState !== 'listening' || !toneSenseEnabled) {
+      prosodyTrackerRef.current.reset();
+      if (voiceState !== 'listening') setLiveProsodyHint('');
+      return;
+    }
+    const id = window.setInterval(() => {
+      const mic = micRef.current;
+      if (!mic) return;
+      const stats = mic.getFrequencyStats();
+      const cue = prosodyTrackerRef.current.pushSample(stats.energy, stats.highFreqRatio);
+      if (cue) setLiveProsodyHint(cue.hint);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [voiceState, toneSenseEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('plaus_tone_sense_v1', String(toneSenseEnabled));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [toneSenseEnabled]);
 
   // Start real-time full-duplex voice conversation (asks mic permission cleanly ONCE)
   const startLiveConversation = useCallback(async () => {
@@ -1461,6 +1584,17 @@ export default function App() {
               category: m.category,
               followUpDate: m.followUpDate,
             })),
+            people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
+              name: person.name,
+              relation: person.relation,
+              birthday: person.birthday,
+              favoriteThing: person.favoriteThing,
+              notes: person.notes,
+            })),
+            openTasks: prioritiesRef.current.filter((t) => !t.done).slice(0, 6).map((t) => t.text),
+            recentMoods: moodHistoryRef.current
+              .slice(0, 6)
+              .map((m) => (m.note ? `${m.emotion} (${m.note})` : m.emotion)),
             localTime: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(
               new Date()
             ),
@@ -1488,6 +1622,10 @@ export default function App() {
           } else if (msg.type === 'input_transcript' && msg.text) {
             hearingBufRef.current += msg.text;
             if (msg.emotion) setEmotion(msg.emotion as EmotionState);
+            if (msg.toneReading) {
+              setToneReading(msg.toneReading as ToneReading);
+              setTonePulseKey((k) => k + 1);
+            }
           } else if (msg.type === 'output_transcript' && msg.text) {
             speakingBufRef.current += msg.text;
           } else if (msg.type === 'turn_complete') {
@@ -1623,6 +1761,17 @@ export default function App() {
               category: m.category,
               followUpDate: m.followUpDate,
             })),
+            people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
+              name: person.name,
+              relation: person.relation,
+              birthday: person.birthday,
+              favoriteThing: person.favoriteThing,
+              notes: person.notes,
+            })),
+            openTasks: prioritiesRef.current.filter((t) => !t.done).slice(0, 6).map((t) => t.text),
+            recentMoods: moodHistoryRef.current
+              .slice(0, 6)
+              .map((m) => (m.note ? `${m.emotion} (${m.note})` : m.emotion)),
             localTime: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(
               new Date()
             ),
@@ -1636,6 +1785,10 @@ export default function App() {
         if (!res.ok) throw new Error(data.error || 'Could not reach companion.');
 
         if (data.emotion) setEmotion(data.emotion as EmotionState);
+        if (data.toneReading) {
+          setToneReading(data.toneReading as ToneReading);
+          setTonePulseKey((k) => k + 1);
+        }
         if (Array.isArray(data.actions)) {
           data.actions.forEach((a: ToolActionEvent) => handleToolAction(a));
         }
@@ -1734,6 +1887,17 @@ export default function App() {
               category: m.category,
               followUpDate: m.followUpDate,
             })),
+            people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
+              name: person.name,
+              relation: person.relation,
+              birthday: person.birthday,
+              favoriteThing: person.favoriteThing,
+              notes: person.notes,
+            })),
+            openTasks: prioritiesRef.current.filter((t) => !t.done).slice(0, 6).map((t) => t.text),
+            recentMoods: moodHistoryRef.current
+              .slice(0, 6)
+              .map((m) => (m.note ? `${m.emotion} (${m.note})` : m.emotion)),
             localTime: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(
               new Date()
             ),
@@ -1746,6 +1910,10 @@ export default function App() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Could not process voice message.');
         if (data.emotion) setEmotion(data.emotion as EmotionState);
+        if (data.toneReading) {
+          setToneReading(data.toneReading as ToneReading);
+          setTonePulseKey((k) => k + 1);
+        }
         if (Array.isArray(data.actions)) {
           data.actions.forEach((a: ToolActionEvent) => handleToolAction(a));
         }
@@ -1873,6 +2041,17 @@ export default function App() {
               category: m.category,
               followUpDate: m.followUpDate,
             })),
+            people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
+              name: person.name,
+              relation: person.relation,
+              birthday: person.birthday,
+              favoriteThing: person.favoriteThing,
+              notes: person.notes,
+            })),
+            openTasks: prioritiesRef.current.filter((t) => !t.done).slice(0, 6).map((t) => t.text),
+            recentMoods: moodHistoryRef.current
+              .slice(0, 6)
+              .map((m) => (m.note ? `${m.emotion} (${m.note})` : m.emotion)),
             localTime: new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(
               new Date()
             ),
@@ -2150,6 +2329,17 @@ export default function App() {
     if (mins) showToast(`Music will fade gently in ${mins} min.`);
   }
 
+  const livingPresence = useMemo(
+    () =>
+      getCompanionLivingState(
+        mode,
+        activeMeta.accentHex,
+        toneReading,
+        activeVoiceLabel !== activeMeta.companionName ? activeVoiceLabel : undefined
+      ),
+    [mode, activeMeta.accentHex, activeMeta.companionName, toneReading, activeVoiceLabel]
+  );
+
   const orbLabel =
     voiceState === 'connecting'
       ? 'Connecting'
@@ -2163,14 +2353,14 @@ export default function App() {
 
   const orbSublabel =
     voiceState === 'listening'
-      ? `Speak freely — ${activeVoiceLabel} is right here. Tap to pause.`
+      ? livingPresence.listeningLine
       : voiceState === 'speaking'
-        ? `${activeVoiceLabel} is speaking. Interrupt anytime or tap to stop.`
+        ? livingPresence.speakingLine
         : voiceState === 'connecting'
           ? 'Opening your live voice channel…'
           : voiceState === 'thinking'
-            ? `Thinking with ${activeVoiceLabel}…`
-            : activeMeta.greeting;
+            ? livingPresence.thinkingLine
+            : livingPresence.whisper;
 
   const activeStyleLabel =
     mode === 'friend'
@@ -2195,6 +2385,30 @@ export default function App() {
                         ? HUMAN_STYLES.find((s) => s.id === humanStyle)?.label || 'Council'
                         : CRAFT_STYLES.find((s) => s.id === craftStyle)?.label || 'Muse';
 
+  const activeStyleId =
+    mode === 'friend'
+      ? friendStyle
+      : mode === 'work'
+        ? workStyle
+        : mode === 'news'
+          ? newsStyle
+          : mode === 'coach'
+            ? coachStyle
+            : mode === 'heart'
+              ? heartStyle
+              : mode === 'haven'
+                ? havenStyle
+                : mode === 'roots'
+                  ? rootsStyle
+                  : mode === 'steward'
+                    ? stewardStyle
+                    : mode === 'ground'
+                      ? groundStyle
+                      : mode === 'human'
+                        ? humanStyle
+                        : craftStyle;
+
+  const starterPrompts = getStarterPrompts(mode, activeStyleId);
   const currentVibeTitle = MUSIC_VIBES.find((v) => v.id === playingVibe)?.title;
   const lastTwoLines = liveTranscript.slice(-2);
 
@@ -2243,6 +2457,7 @@ export default function App() {
           onSendCircleSpark={(text) =>
             handleSendCircleMessage('family-hearth', text, 'voice-spark')
           }
+          onOpenBedtimeRadio={() => setBedtimeOpen(true)}
         />
       );
     }
@@ -2290,6 +2505,9 @@ export default function App() {
             showToast(`Reminder set for ${time}`);
           }}
           onAskCompanion={ask}
+          onSpeakText={(t) => speakTextAloud(t, 'work')}
+          onOpenPhotoReader={(lens) => openPhotoReader(lens || 'plain')}
+          onOpenWhisper={(sc) => openWhisper(sc || 'Difficult boss')}
         />
       );
     }
@@ -2377,6 +2595,7 @@ export default function App() {
             handleSendCircleMessage('family-hearth', 'Sending a warm heart check-in.', 'pulse');
             showToast('Sent a warm pulse to Family.');
           }}
+          people={lovedPeople}
         />
       );
     }
@@ -2396,6 +2615,14 @@ export default function App() {
             showToast('Playing rainy window.');
           }}
           onOpenBreath={() => setBreathOpen(true)}
+          onSaveNote={(title, body) => {
+            setNotes((prev) => [
+              { id: `n_${Date.now()}`, title, body, mode: 'haven', createdAt: new Date().toISOString() },
+              ...prev,
+            ]);
+            showToast('Saved reflection to Day notes.');
+          }}
+          onOpenBedtimeRadio={() => setBedtimeOpen(true)}
         />
       );
     }
@@ -2447,6 +2674,10 @@ export default function App() {
             showToast('Saved Human+ insight to memory.');
           }}
           onAskVoice={ask}
+          people={lovedPeople}
+          customPersonas={customPersonas}
+          onOpenCustomPersonas={() => setPersonaCreatorOpen(true)}
+          onStopSpeaking={() => stopWavPlayback()}
         />
       );
     }
@@ -2477,6 +2708,8 @@ export default function App() {
             ]);
             showToast('Saved family memory.');
           }}
+          onAskCompanion={ask}
+          onOpenBedtimeRadio={() => setBedtimeOpen(true)}
         />
       );
     }
@@ -2494,6 +2727,9 @@ export default function App() {
             ]);
             showToast('Saved money plan to Day notes.');
           }}
+          onAskCompanion={ask}
+          onOpenPhotoReader={(lens) => openPhotoReader(lens || 'bill')}
+          onOpenWhisper={(sc) => openWhisper(sc || 'Medical / billing call')}
         />
       );
     }
@@ -2507,6 +2743,16 @@ export default function App() {
           onUpdateMedicalCard={setMedicalCard}
           emergencyContacts={lovedPeople.filter((p) => p.isEmergencyContact)}
           onSpeakText={(t) => speakTextAloud(t, 'ground')}
+          onSendEmergencyPulse={() => {
+            playPulseChime();
+            handleSendCircleMessage(
+              'family-hearth',
+              'Checking in from Ground — could use a quick call or text right now.',
+              'pulse'
+            );
+            showToast('Sent urgent check-in pulse to Family.');
+          }}
+          onOpenPhotoReader={(lens) => openPhotoReader(lens || 'medicine')}
         />
       );
     }
@@ -2546,39 +2792,15 @@ export default function App() {
             className="w-full h-full object-cover opacity-[0.16] transition-opacity duration-700"
           />
           <div
-            className="absolute inset-0"
+            className="absolute inset-0 transition-all duration-1000 ease-out"
             style={{
-              background: `radial-gradient(circle at 42% 40%, ${activeMeta.accentSoft} 0%, rgba(12,12,14,0.88) 54%, #0C0C0E 92%)`,
+              background: `radial-gradient(circle at 42% 40%, ${livingPresence.auraTint}${Math.round(
+                Math.min(0.32, Math.max(0.12, livingPresence.auraOpacity)) * 255
+              )
+                .toString(16)
+                .padStart(2, '0')} 0%, rgba(12,12,14,0.88) 54%, #0C0C0E 92%)`,
             }}
           />
-        </div>
-      )}
-
-      {/* Case A: Non-blocking Google Maps Demo Key Quota Banner */}
-      {mapsQuotaExceeded && (
-        <div
-          role="alert"
-          className="relative z-40 px-4 py-2 bg-[#2B1F12] border-b border-[#E8A054]/40 text-[#F5E1C8] text-xs flex items-center justify-between gap-3"
-        >
-          <span>
-            Map request quota reached. To keep maps running without interruption, update your Maps key setup.{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noreferrer"
-              className="underline text-[#E8A054] font-medium"
-            >
-              View guide
-            </a>
-          </span>
-          <button
-            type="button"
-            onClick={() => setMapsQuotaExceeded(false)}
-            aria-label="Dismiss map notice"
-            className="p-1 text-[#F5E1C8]/80 hover:text-white cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
       )}
 
@@ -2749,17 +2971,28 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setNavTab('voices')}
-                  className="text-xs text-[#9E978B] hover:text-[#F5F2EC] mb-2 text-center transition-colors cursor-pointer"
+                  className="text-xs text-[#9E978B] hover:text-[#F5F2EC] mb-2 text-center transition-colors cursor-pointer inline-flex items-center gap-1.5 flex-wrap justify-center"
                 >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-700 ${
+                      !reduceMotion && voiceState === 'idle' ? 'animate-pulse' : ''
+                    }`}
+                    style={{ backgroundColor: livingPresence.auraTint }}
+                    aria-hidden="true"
+                  />
                   <span className="text-[#F5F2EC] font-medium">{activeVoiceLabel}</span>
                   <span aria-hidden="true"> · </span>
                   <span style={{ color: activeMeta.accentHex }}>{activeStyleLabel}</span>
                   <span aria-hidden="true"> · </span>
-                  <span>{EMOTION_LABELS[emotion]}</span>
+                  <span className="transition-all duration-500">{livingPresence.feeling}</span>
                 </button>
 
                 <VoiceOrb
                   accentHex={activeMeta.accentHex}
+                  toneTint={livingPresence.auraTint}
+                  tonePulseKey={tonePulseKey}
+                  orbProfile={livingPresence.orbProfile}
+                  reduceMotion={reduceMotion}
                   state={voiceState}
                   getEnergy={getOrbEnergy}
                   label={orbLabel}
@@ -2777,18 +3010,126 @@ export default function App() {
                   }}
                 />
 
+                {toneSenseEnabled && (toneReading || liveProsodyHint) && (() => {
+                  const activeToneLabel =
+                    voiceState === 'listening' && liveProsodyHint
+                      ? liveProsodyHint
+                      : toneReading?.label || '';
+                  if (!activeToneLabel) return null;
+                  const dotColor =
+                    toneReading?.needsCare || toneReading?.authenticity === 'distressed'
+                      ? '#D96B52'
+                      : toneReading?.authenticity === 'masked' || toneReading?.authenticity === 'mixed'
+                        ? '#CFC4F7'
+                        : toneReading?.authenticity === 'playful' ||
+                            toneReading?.nuance === 'exaggerating' ||
+                            toneReading?.nuance === 'playful' ||
+                            toneReading?.nuance === 'sarcastic'
+                          ? '#E8A054'
+                          : toneReading?.nuance === 'vigorous' ||
+                              toneReading?.nuance === 'proud' ||
+                              toneReading?.nuance === 'happy'
+                            ? '#79B89B'
+                            : toneReading?.nuance === 'broken' ||
+                                toneReading?.nuance === 'grieving' ||
+                                toneReading?.nuance === 'lonely' ||
+                                toneReading?.nuance === 'numb' ||
+                                toneReading?.nuance === 'hurt'
+                              ? '#D98A7A'
+                              : toneReading?.nuance === 'angry' ||
+                                  toneReading?.nuance === 'anxious' ||
+                                  toneReading?.nuance === 'overwhelmed'
+                                ? '#D96B52'
+                                : '#9E978B';
+                  return (
+                    <div className="mt-2.5 flex flex-col items-center gap-1.5 animate-plaus-in">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToneReading(null);
+                          setLiveProsodyHint('');
+                        }}
+                        title={
+                          voiceState === 'listening' && liveProsodyHint
+                            ? 'Tap to hide live voice sense'
+                            : toneReading?.vocalCues || 'Tap to dismiss'
+                        }
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.07] text-[11px] text-[#C8C1B5] transition-colors cursor-pointer"
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: dotColor }}
+                        />
+                        <span>{activeToneLabel}</span>
+                      </button>
+                      {toneReading?.needsCare && (
+                        <p className="text-[11px] text-[#C8C1B5] text-center max-w-md leading-relaxed">
+                          If things feel really heavy right now, you don’t have to carry it alone — call or text{' '}
+                          <span className="text-[#F5F2EC] font-medium">988</span> (US/CA) or visit{' '}
+                          <a
+                            href="https://findahelpline.com"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[#F5F2EC] underline underline-offset-2"
+                          >
+                            findahelpline.com
+                          </a>{' '}
+                          anytime.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {voiceError && (
                   <p className="mt-3 text-xs text-[#D96B52] text-center max-w-md">{voiceError}</p>
                 )}
 
                 {voiceState === 'idle' && lastTwoLines.length === 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setCalmResetOpen(true)}
-                    className="mt-4 px-3 py-1.5 rounded-full text-[11px] text-[#9E978B] hover:text-[#79B89B] hover:bg-white/[0.04] flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Wind className="w-3 h-3" /> Need a steady minute?
-                  </button>
+                  <div className="mt-4 flex flex-col items-center gap-3 w-full max-w-xl px-2">
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      {starterPrompts.slice(0, 3).map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => sendTurnMessage(prompt)}
+                          className="px-3 py-1.5 min-h-[34px] rounded-xl text-[11px] text-[#C8C1B5] hover:text-[#F5F2EC] bg-white/[0.03] hover:bg-white/[0.07] border border-white/[0.08] transition-colors cursor-pointer active:scale-[0.98]"
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => openPhotoReader('plain')}
+                        className="px-3 py-1.5 rounded-full text-[11px] text-[#9E978B] hover:text-[#8AB4D8] hover:bg-white/[0.04] flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Camera className="w-3 h-3" /> Read a photo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openWhisper('Salary / raise talk')}
+                        className="px-3 py-1.5 rounded-full text-[11px] text-[#9E978B] hover:text-[#79B89B] hover:bg-white/[0.04] flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Ear className="w-3 h-3" /> Call whisper
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBedtimeOpen(true)}
+                        className="px-3 py-1.5 rounded-full text-[11px] text-[#9E978B] hover:text-[#CFC4F7] hover:bg-white/[0.04] flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Moon className="w-3 h-3" /> Bedtime radio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCalmResetOpen(true)}
+                        className="px-3 py-1.5 rounded-full text-[11px] text-[#9E978B] hover:text-[#79B89B] hover:bg-white/[0.04] flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Wind className="w-3 h-3" /> Steady minute
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {/* Whisper-quiet live transcript + Thread Drawer & Save chat */}
@@ -2983,6 +3324,7 @@ export default function App() {
               speakTextAloud(text, 'friend', undefined, lang, rate ?? 1, true)
             }
             onNotify={showToast}
+            onOpenPhotoReader={() => openPhotoReader('translate')}
           />
         )}
 
@@ -3098,6 +3440,8 @@ export default function App() {
               }
             }}
             onPreviewSpeech={(text, m, voiceId) => speakTextAloud(text, m, voiceId)}
+            onOpenCustomPersonas={() => setPersonaCreatorOpen(true)}
+            customPersonasCount={customPersonas.length}
           />
         )}
 
@@ -3299,9 +3643,33 @@ export default function App() {
                 return !v;
               });
             }}
+            toneSenseEnabled={toneSenseEnabled}
+            onToggleToneSense={() => {
+              setToneSenseEnabled((v) => {
+                if (v) {
+                  setToneReading(null);
+                  setLiveProsodyHint('');
+                }
+                showToast(!v ? 'Voice tone sense on.' : 'Voice tone sense quieted.');
+                return !v;
+              });
+            }}
             onOpenWelcome={() => setWelcomeOpen(true)}
             onExportJournal={handleExportJournal}
             onResetAllData={handleResetAllData}
+            savedPlaces={savedPlaces}
+            onDraftHeartMessage={(person, reason) => {
+              setNavTab('talk');
+              handleSelectMode('heart');
+              sendTurnMessage(
+                `Help me write a warm, genuine short message to ${person.name} (${person.relation}). Context: ${reason}.${
+                  person.favoriteThing ? ` Something they love: ${person.favoriteThing}.` : ''
+                }`
+              );
+            }}
+            onOpenBedtimeRadio={() => setBedtimeOpen(true)}
+            onOpenWhisper={(sc) => openWhisper(sc)}
+            onOpenPhotoReader={(lens) => openPhotoReader(lens)}
             syncCode={syncCode}
             lastSyncedAt={lastSyncedAt}
             onCreateSyncSpace={async () => {
@@ -3596,6 +3964,10 @@ export default function App() {
         onOpenCalmReset={() => setCalmResetOpen(true)}
         onOpenCarWalk={() => setCarWalkOpen(true)}
         onOpenModeDirectory={() => setModeDirOpen(true)}
+        onOpenPhotoReader={(lens) => openPhotoReader(lens)}
+        onOpenWhisper={(sc) => openWhisper(sc)}
+        onOpenBedtimeRadio={() => setBedtimeOpen(true)}
+        onOpenCustomPersonas={() => setPersonaCreatorOpen(true)}
         memories={memories}
         notes={notes}
         people={lovedPeople}
@@ -3678,6 +4050,8 @@ export default function App() {
         onSaveArchive={handleSaveCurrentChat}
         onClear={() => {
           setLiveTranscript([]);
+          setToneReading(null);
+          setLiveProsodyHint('');
           setThreadOpen(false);
           showToast('Cleared current session.');
         }}
@@ -3717,7 +4091,7 @@ export default function App() {
         onClose={() => setCarWalkOpen(false)}
         mode={mode}
         onSelectMode={handleSelectMode}
-        voiceState={voiceState === 'thinking' ? 'connecting' : voiceState}
+        voiceState={voiceState}
         onToggleTalk={() => {
           if (voiceState === 'idle') {
             startLiveConversation();
@@ -3731,6 +4105,66 @@ export default function App() {
             .reverse()
             .find((l) => l.role === 'companion')?.text || ''
         }
+      />
+
+      {/* Camera / Photo Reader */}
+      <PhotoReaderModal
+        open={photoReaderOpen}
+        initialLens={photoReaderLens}
+        onClose={() => setPhotoReaderOpen(false)}
+        onSpeakText={(text, m) => speakTextAloud(text, m || 'work')}
+        onSaveNote={(title, body, m) => {
+          setNotes((prev) => [
+            { id: `n_${Date.now()}`, title, body, mode: m || 'work', createdAt: new Date().toISOString() },
+            ...prev,
+          ]);
+          showToast('Saved reading to Day notes.');
+        }}
+      />
+
+      {/* Quiet Call Whisper Mode */}
+      <CallWhisperModal
+        open={whisperOpen}
+        initialScenario={whisperScenario}
+        onClose={() => setWhisperOpen(false)}
+        onSpeakText={(text, m) => speakTextAloud(text, m || 'work')}
+      />
+
+      {/* Bedtime Story Radio */}
+      <BedtimeRadioModal
+        open={bedtimeOpen}
+        defaultName={nickname}
+        onClose={() => setBedtimeOpen(false)}
+        onSpeakText={(text, m) => speakTextAloud(text, m || 'haven')}
+        onStopSpeaking={() => stopWavPlayback()}
+        onSaveNote={(title, body, m) => {
+          setNotes((prev) => [
+            { id: `n_${Date.now()}`, title, body, mode: m || 'haven', createdAt: new Date().toISOString() },
+            ...prev,
+          ]);
+          showToast('Saved bedtime story to Day notes.');
+        }}
+      />
+
+      {/* Custom Personality Creator */}
+      <CustomPersonaModal
+        open={personaCreatorOpen}
+        personas={customPersonas}
+        onClose={() => setPersonaCreatorOpen(false)}
+        onSavePersona={(persona) => {
+          setCustomPersonas((prev) => {
+            const exists = prev.some((p) => p.id === persona.id);
+            return exists
+              ? prev.map((p) => (p.id === persona.id ? persona : p))
+              : [persona, ...prev];
+          });
+          showToast(`Saved ${persona.name} — ready for Human+ roundtables.`);
+        }}
+        onDeletePersona={(id) => {
+          setCustomPersonas((prev) => prev.filter((p) => p.id !== id));
+          showToast('Removed custom personality.');
+        }}
+        onSpeakText={(text, m) => speakTextAloud(text, m || 'friend')}
       />
 
       {/* Quiet Toast Feedback */}

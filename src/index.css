@@ -212,3 +212,9 @@ html.plaus-reduce-motion *::after {
 .animate-plaus-breathe {
   animation: plaus-breathe 4.4s ease-in-out infinite;
 }
+
+/* Match Leaflet map surface to the velvet dark canvas (no gray flash on load) */
+.leaflet-container {
+  background-color: #141418 !important;
+  font-family: var(--font-sans) !important;
+}
