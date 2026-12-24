@@ -197,6 +197,22 @@ export class MicCaptureStream {
     return Math.min(1, sum / (this.data.length * 105));
   }
 
+  public getFrequencyStats(): { energy: number; highFreqRatio: number } {
+    if (!this.analyser) return { energy: 0, highFreqRatio: 0 };
+    this.analyser.getByteFrequencyData(this.data);
+    let sum = 0;
+    let highSum = 0;
+    const split = Math.floor(this.data.length * 0.45);
+    for (let i = 0; i < this.data.length; i++) {
+      sum += this.data[i];
+      if (i >= split) highSum += this.data[i];
+    }
+    return {
+      energy: Math.min(1, sum / (this.data.length * 105)),
+      highFreqRatio: sum > 0 ? highSum / sum : 0,
+    };
+  }
+
   public stop() {
     if (this.processor) {
       this.processor.onaudioprocess = null;

@@ -1,14 +1,36 @@
-import { MUSIC_VIBES, type MusicVibeId } from '../types/plaus';
+import {
+  MUSIC_VIBES,
+  type MusicVibeId,
+  type SoundLayerId,
+  type SoundLayerMix,
+} from '../types/plaus';
 
 // Warm generative ambient & lo-fi music engine built purely with Web Audio API.
-// Supports smooth volume ducking during speech, sleep timer fade-out, and Media Session controls.
+// Supports smooth volume ducking during speech, sleep timer fade-out, independent
+// layered soundscape channels (rain, hearth, vinyl, breeze), and Media Session controls.
+
+const DEFAULT_LAYER_MIX: SoundLayerMix = {
+  rain: 0,
+  hearth: 0,
+  vinyl: 0,
+  breeze: 0,
+};
+
+interface LayerChannelNodes {
+  gain: GainNode;
+  sources: Array<{ stop?: () => void; disconnect: () => void }>;
+}
 
 class AmbientMusicEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private layerMasterGain: GainNode | null = null;
   private duckGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
   private activeNodes: Array<{ stop?: () => void; disconnect: () => void }> = [];
+  private layerChannels: Partial<Record<SoundLayerId, LayerChannelNodes>> = {};
+  private layerMix: SoundLayerMix = { ...DEFAULT_LAYER_MIX };
+  private layerActive = false;
   private chordTimer: number | null = null;
   private sleepTimer: number | null = null;
   private sleepFadeInterval: number | null = null;
@@ -28,6 +50,7 @@ class AmbientMusicEngine {
     if (!this.ctx) {
       this.ctx = new AudioCtor();
       this.masterGain = this.ctx.createGain();
+      this.layerMasterGain = this.ctx.createGain();
       this.duckGain = this.ctx.createGain();
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 64;
@@ -35,9 +58,11 @@ class AmbientMusicEngine {
       this.analyserData = new Uint8Array(this.analyser.frequencyBinCount);
 
       this.masterGain.gain.value = 0.0001;
+      this.layerMasterGain.gain.value = this.volume;
       this.duckGain.gain.value = 1;
 
       this.masterGain.connect(this.duckGain);
+      this.layerMasterGain.connect(this.duckGain);
       this.duckGain.connect(this.analyser);
       this.analyser.connect(this.ctx.destination);
     }
@@ -292,6 +317,11 @@ class AmbientMusicEngine {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(this.volume, now, 0.08);
     }
+    if (this.ctx && this.layerMasterGain) {
+      const now = this.ctx.currentTime;
+      this.layerMasterGain.gain.cancelScheduledValues(now);
+      this.layerMasterGain.gain.setTargetAtTime(this.volume, now, 0.08);
+    }
   }
 
   public setDucked(ducked: boolean) {
@@ -310,7 +340,198 @@ class AmbientMusicEngine {
     const ms = minutes * 60 * 1000;
     this.sleepTimer = window.setTimeout(() => {
       this.pause();
+      this.stopLayers();
     }, ms);
+  }
+
+  private ensureLayerChannel(id: SoundLayerId): LayerChannelNodes | null {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.layerMasterGain) return null;
+    if (this.layerChannels[id]) return this.layerChannels[id]!;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0001;
+    gain.connect(this.layerMasterGain);
+    const sources: Array<{ stop?: () => void; disconnect: () => void }> = [gain];
+
+    if (id === 'rain') {
+      const src = ctx.createBufferSource();
+      src.buffer = this.createNoiseBuffer(ctx, 'pink', 4.5);
+      src.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 1150;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 180;
+      const scale = ctx.createGain();
+      scale.gain.value = 0.82;
+      src.connect(lp);
+      lp.connect(hp);
+      hp.connect(scale);
+      scale.connect(gain);
+      src.start();
+      sources.push(src, lp, hp, scale);
+    } else if (id === 'hearth') {
+      const rumble = ctx.createBufferSource();
+      rumble.buffer = this.createNoiseBuffer(ctx, 'brown', 4);
+      rumble.loop = true;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 260;
+      const rGain = ctx.createGain();
+      rGain.gain.value = 0.55;
+      rumble.connect(lp);
+      lp.connect(rGain);
+      rGain.connect(gain);
+      rumble.start();
+
+      const crackle = ctx.createBufferSource();
+      crackle.buffer = this.createNoiseBuffer(ctx, 'vinyl', 3.5);
+      crackle.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1350;
+      bp.Q.value = 0.7;
+      const cGain = ctx.createGain();
+      cGain.gain.value = 0.65;
+      crackle.connect(bp);
+      bp.connect(cGain);
+      cGain.connect(gain);
+      crackle.start();
+      sources.push(rumble, lp, rGain, crackle, bp, cGain);
+    } else if (id === 'vinyl') {
+      const pop = ctx.createBufferSource();
+      pop.buffer = this.createNoiseBuffer(ctx, 'vinyl', 4);
+      pop.loop = true;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 1750;
+      const pGain = ctx.createGain();
+      pGain.gain.value = 0.42;
+      pop.connect(hp);
+      hp.connect(pGain);
+      pGain.connect(gain);
+      pop.start();
+
+      const hum = ctx.createOscillator();
+      hum.type = 'sine';
+      hum.frequency.value = 65.41; // Warm C2 room hum
+      const hGain = ctx.createGain();
+      hGain.gain.value = 0.055;
+      hum.connect(hGain);
+      hGain.connect(gain);
+      hum.start();
+      sources.push(pop, hp, pGain, hum, hGain);
+    } else if (id === 'breeze') {
+      const wind = ctx.createBufferSource();
+      wind.buffer = this.createNoiseBuffer(ctx, 'pink', 5);
+      wind.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 460;
+      bp.Q.value = 1.4;
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.09; // Gentle slow swells
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 210;
+      lfo.connect(lfoGain);
+      lfoGain.connect(bp.frequency);
+      const wGain = ctx.createGain();
+      wGain.gain.value = 0.72;
+      wind.connect(bp);
+      bp.connect(wGain);
+      wGain.connect(gain);
+      wind.start();
+      lfo.start();
+      sources.push(wind, bp, lfo, lfoGain, wGain);
+    }
+
+    const entry: LayerChannelNodes = { gain, sources };
+    this.layerChannels[id] = entry;
+    return entry;
+  }
+
+  public setLayerLevel(layer: SoundLayerId, level: number) {
+    const clamped = Math.max(0, Math.min(1, level));
+    this.layerMix = { ...this.layerMix, [layer]: clamped };
+    const anyOn = Object.values(this.layerMix).some((v) => v > 0.01);
+    this.layerActive = anyOn;
+
+    if (!anyOn) {
+      this.stopLayers();
+      return;
+    }
+
+    const channel = this.ensureLayerChannel(layer);
+    if (!channel || !this.ctx || !this.layerMasterGain) return;
+    const now = this.ctx.currentTime;
+    this.layerMasterGain.gain.setTargetAtTime(this.volume, now, 0.08);
+    channel.gain.gain.cancelScheduledValues(now);
+    channel.gain.gain.setTargetAtTime(Math.max(0.0001, clamped), now, 0.14);
+  }
+
+  public setLayerMix(mix: SoundLayerMix) {
+    (['rain', 'hearth', 'vinyl', 'breeze'] as SoundLayerId[]).forEach((layer) => {
+      const val = Math.max(0, Math.min(1, mix[layer] ?? 0));
+      this.layerMix[layer] = val;
+      if (val > 0.01 || this.layerChannels[layer]) {
+        const channel = this.ensureLayerChannel(layer);
+        if (channel && this.ctx) {
+          const now = this.ctx.currentTime;
+          channel.gain.gain.cancelScheduledValues(now);
+          channel.gain.gain.setTargetAtTime(Math.max(0.0001, val), now, 0.18);
+        }
+      }
+    });
+    this.layerActive = Object.values(this.layerMix).some((v) => v > 0.01);
+    if (this.ctx && this.layerMasterGain) {
+      this.layerMasterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.1);
+    }
+    if (!this.layerActive) {
+      this.stopLayers();
+    }
+  }
+
+  public getLayerMix(): SoundLayerMix {
+    return { ...this.layerMix };
+  }
+
+  public isLayerModeActive(): boolean {
+    return this.layerActive;
+  }
+
+  public stopLayers() {
+    this.layerActive = false;
+    this.layerMix = { ...DEFAULT_LAYER_MIX };
+    const channels = { ...this.layerChannels };
+    this.layerChannels = {};
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      Object.values(channels).forEach((ch) => {
+        if (!ch) return;
+        ch.gain.gain.cancelScheduledValues(now);
+        ch.gain.gain.setTargetAtTime(0.0001, now, 0.12);
+      });
+    }
+    window.setTimeout(() => {
+      Object.values(channels).forEach((ch) => {
+        if (!ch) return;
+        ch.sources.forEach((n) => {
+          try {
+            n.stop?.();
+          } catch {
+            // Ignore already-stopped nodes
+          }
+          try {
+            n.disconnect();
+          } catch {
+            // Ignore already-disconnected nodes
+          }
+        });
+      });
+    }, 450);
   }
 
   public clearSleepTimer() {
@@ -335,7 +556,7 @@ class AmbientMusicEngine {
   }
 
   public getEnergy(): number {
-    if (!this.analyser || !this.playing) return 0;
+    if (!this.analyser || (!this.playing && !this.layerActive)) return 0;
     this.analyser.getByteFrequencyData(this.analyserData);
     let sum = 0;
     for (let i = 0; i < this.analyserData.length; i++) {
