@@ -1166,7 +1166,9 @@ export function addHumanTextureForTts(
   friendStyle?: FriendStyleKey,
   rootsStyle?: RootsStyleKey,
   groundStyle?: GroundStyleKey,
-  toneReading?: ToneReading
+  toneReading?: ToneReading,
+  coachStyle?: CoachStyleKey,
+  humanStyle?: HumanStyleKey
 ): string {
   const cleaned = stripMarkdownPlain(text)
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
@@ -1187,10 +1189,19 @@ export function addHumanTextureForTts(
     tenderTone ||
     mode === 'haven' ||
     mode === 'heart' ||
-    (mode === 'roots' && rootsStyle === 'bedtime') ||
-    (mode === 'ground' && (groundStyle === 'soft' || groundStyle === 'breath' || groundStyle === 'anchor')) ||
+    (mode === 'roots' &&
+      (rootsStyle === 'bedtime' || rootsStyle === 'elder' || rootsStyle === 'legacy')) ||
+    (mode === 'coach' && (coachStyle === 'zen' || coachStyle === 'recovery')) ||
+    (mode === 'human' &&
+      (humanStyle === 'warmtable' || humanStyle === 'fireside' || humanStyle === 'family')) ||
+    (mode === 'ground' &&
+      (groundStyle === 'soft' || groundStyle === 'breath' || groundStyle === 'anchor')) ||
     (mode === 'friend' &&
-      (emotion === 'anxious' || emotion === 'tired' || friendStyle === 'latenight' || friendStyle === 'gentle'))
+      (emotion === 'anxious' ||
+        emotion === 'tired' ||
+        friendStyle === 'latenight' ||
+        friendStyle === 'gentle' ||
+        friendStyle === 'grandparent'))
   ) {
     if (!cleaned.includes('<breath>')) {
       return `<breath> ${cleaned}`;
@@ -1253,7 +1264,7 @@ export const CURATED_STUDIO_VOICES = [
     displayName: 'Marcus',
     gender: 'male',
     accent: 'Grounded Neutral',
-    description: 'Calm baritone clarity built for strategy, money clarity, and tough truths.',
+    description: 'Calm baritone clarity built for strategy, hard decisions, and tough truths.',
     warmth: 'Composed & steady',
     bestFor: 'work' as const,
   },
@@ -1280,7 +1291,7 @@ export const CURATED_STUDIO_VOICES = [
     displayName: 'Sora',
     gender: 'female',
     accent: 'Warm Editorial',
-    description: 'Encouraging, graceful clarity built for daily coaching, running & Human+.',
+    description: 'Encouraging, graceful clarity built for daily coaching, running & habits.',
     warmth: 'Steady & bright',
     bestFor: 'coach' as const,
   },
@@ -1292,5 +1303,32 @@ export const CURATED_STUDIO_VOICES = [
     description: 'Quiet, comforting deep timbre — built for 3 AM honesty, grief & stillness.',
     warmth: 'Deep & safe',
     bestFor: 'haven' as const,
+  },
+  {
+    id: 'Algieba',
+    displayName: 'Devon',
+    gender: 'male',
+    accent: 'Smooth Neutral',
+    description: 'Relaxed, clear, zero-shame low timbre built for calm money talks & math.',
+    warmth: 'Steady & clear',
+    bestFor: 'steward' as const,
+  },
+  {
+    id: 'Achernar',
+    displayName: 'Maren',
+    gender: 'female',
+    accent: 'Soft Neutral',
+    description: 'Calm, gentle, soothing voice built for panic relief, breathing & grounding.',
+    warmth: 'Anchored & soft',
+    bestFor: 'ground' as const,
+  },
+  {
+    id: 'Achird',
+    displayName: 'The Circle',
+    gender: 'male',
+    accent: 'Warm Conversational',
+    description: 'Friendly, approachable voice that hosts multi-perspective table talks naturally.',
+    warmth: 'Open & welcoming',
+    bestFor: 'human' as const,
   },
 ];
