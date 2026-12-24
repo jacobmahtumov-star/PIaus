@@ -1,4 +1,5 @@
 import type { ModeId, ToneReading } from '../types/plaus';
+import { STYLE_PRESENCE } from './stylePresence';
 
 export type DayPart = 'dawn' | 'morning' | 'afternoon' | 'evening' | 'latenight' | 'nightwatch';
 
@@ -374,11 +375,19 @@ export function getCompanionLivingState(
   mode: ModeId,
   accentHex: string,
   toneReading: ToneReading | null,
-  customName?: string
+  customName?: string,
+  styleId?: string
 ): CompanionLivingState {
   const dayPart = getDayPart();
-  const baseFeeling = BASE_FEELINGS[mode][dayPart];
-  const baseWhisper = BASE_TIME_WHISPERS[mode][dayPart];
+  const styleCopy = styleId ? STYLE_PRESENCE[`${mode}:${styleId}`] : undefined;
+  const baseFeeling = styleCopy?.feeling || BASE_FEELINGS[mode][dayPart];
+  const baseWhisper =
+    dayPart === 'nightwatch'
+      ? BASE_TIME_WHISPERS[mode][dayPart]
+      : styleCopy?.whisper || BASE_TIME_WHISPERS[mode][dayPart];
+  const baseThinking = customName
+    ? `${customName} is thinking it through…`
+    : styleCopy?.thinkingLine || THINKING_LINES[mode];
   const orbProfile = COMPANION_ORB_PROFILES[mode];
 
   if (toneReading) {
@@ -389,7 +398,7 @@ export function getCompanionLivingState(
       whisper: baseWhisper,
       thinkingLine:
         reactive.thinkingLine ||
-        (customName ? `${customName} is sitting with that…` : THINKING_LINES[mode]),
+        (customName ? `${customName} is sitting with that…` : baseThinking),
       listeningLine: customName
         ? `${customName} is listening closely — take your time.`
         : LISTENING_LINES[mode],
@@ -406,7 +415,7 @@ export function getCompanionLivingState(
     dayPart,
     feeling: baseFeeling,
     whisper: baseWhisper,
-    thinkingLine: customName ? `${customName} is thinking it through…` : THINKING_LINES[mode],
+    thinkingLine: baseThinking,
     listeningLine: customName
       ? `${customName} is listening closely — take your time.`
       : LISTENING_LINES[mode],
