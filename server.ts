@@ -146,10 +146,13 @@ circleWss.on('connection', (ws) => {
 
 // Shared helper to map mode -> default voice
 function defaultVoiceForMode(mode: ModeKey): string {
-  if (mode === 'work' || mode === 'steward') return 'Charon';
+  if (mode === 'work') return 'Charon';
+  if (mode === 'steward') return 'Algieba';
   if (mode === 'news') return 'Kore';
-  if (mode === 'coach' || mode === 'human') return 'Aoede';
-  if (mode === 'heart' || mode === 'ground') return 'Zephyr';
+  if (mode === 'coach') return 'Aoede';
+  if (mode === 'human') return 'Achird';
+  if (mode === 'heart') return 'Zephyr';
+  if (mode === 'ground') return 'Achernar';
   if (mode === 'haven') return 'Fenrir';
   if (mode === 'craft') return 'Orus';
   if (mode === 'roots') return 'Leda';
@@ -1118,9 +1121,9 @@ app.get('/api/voices', async (_req, res) => {
       const result = await liveAi.voices.list({ type: ['prebuilt'], page_size: 40 });
       const apiVoices = result.voices ?? [];
       if (apiVoices.length > 0) {
-        const curatedMap = new Map(CURATED_STUDIO_VOICES.map((v) => [v.id, v]));
+        const curatedLower = new Set(CURATED_STUDIO_VOICES.map((v) => v.id.toLowerCase()));
         const extras = apiVoices
-          .filter((v) => v.id && !curatedMap.has(v.id))
+          .filter((v) => v.id && !curatedLower.has(String(v.id).toLowerCase()))
           .slice(0, 12)
           .map((v, i) => ({
             id: v.id as string,
@@ -1346,7 +1349,10 @@ app.post('/api/speak', async (req, res) => {
       emotion,
       friendStyle,
       rootsStyle,
-      groundStyle
+      groundStyle,
+      undefined,
+      coachStyle,
+      humanStyle
     );
 
     const synth = async (modelId: string) => {
@@ -1698,7 +1704,9 @@ app.post('/api/converse', async (req, res) => {
           friendStyle,
           rootsStyle,
           groundStyle,
-          toneReading
+          toneReading,
+          coachStyle,
+          humanStyle
         );
         const tts = await audioAi.interactions.create({
           model: 'gemini-3.8-flash-lite-tts',
