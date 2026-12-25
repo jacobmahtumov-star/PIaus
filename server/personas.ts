@@ -124,6 +124,9 @@ export interface MemoryFactInput {
   text: string;
   category: string;
   followUpDate?: string;
+  createdAt?: string;
+  lastCheckedInAt?: string;
+  checkInDone?: boolean;
 }
 
 export interface PersonContextInput {
@@ -695,21 +698,90 @@ export function buildModeSystemInstruction(input: VoicePersonaInput): string {
       ? `\nLiving context (weave in softly only when genuinely relevant — never creepily recite):\n${lifeParts.join('\n')}`
       : '';
 
+  const formatAge = (iso?: string): string => {
+    if (!iso) return '';
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '';
+    const days = Math.floor((Date.now() - t) / 86400000);
+    if (days <= 0) return 'shared today';
+    if (days === 1) return 'shared yesterday';
+    if (days < 7) return `${days}d ago`;
+    if (days < 30) {
+      const weeks = Math.round(days / 7);
+      return weeks === 1 ? 'about 1 week ago' : `about ${weeks} weeks ago`;
+    }
+    const months = Math.max(1, Math.round(days / 30));
+    return months === 1 ? 'about 1 month ago' : `about ${months} months ago`;
+  };
+
+  const daysSince = (iso?: string): number | null => {
+    if (!iso) return null;
+    const t = Date.parse(iso.length === 10 ? `${iso}T12:00:00` : iso);
+    if (!Number.isFinite(t)) return null;
+    return Math.floor((Date.now() - t) / 86400000);
+  };
+
+  const isFollowUpDue = (m: MemoryFactInput): boolean => {
+    if (m.checkInDone || !m.followUpDate) return false;
+    const dueDays = daysSince(m.followUpDate);
+    return dueDays !== null && dueDays >= 0 && dueDays <= 21;
+  };
+
+  const isGentleWeekCheckIn = (m: MemoryFactInput): boolean => {
+    if (m.checkInDone || m.followUpDate) return false;
+    if (m.category !== 'goal' && m.category !== 'care' && m.category !== 'date') return false;
+    const age = daysSince(m.createdAt);
+    if (age === null || age < 7 || age > 45) return false;
+    const lastCheck = daysSince(m.lastCheckedInAt);
+    return lastCheck === null || lastCheck >= 7;
+  };
+
+  const prioritizedMemories = [...memories]
+    .sort((a, b) => {
+      const score = (m: MemoryFactInput) => {
+        if (isFollowUpDue(m)) return 100;
+        if (isGentleWeekCheckIn(m)) return 80;
+        if (m.followUpDate && !m.checkInDone) return 70;
+        if (m.category === 'person' || m.category === 'care') return 55;
+        if (m.category === 'goal' || m.category === 'date') return 45;
+        if (m.category === 'joke') return 35;
+        return 25;
+      };
+      return score(b) - score(a);
+    })
+    .slice(0, 24);
+
+  const dueFollowUps = prioritizedMemories.filter(isFollowUpDue);
+  const weekCheckIns = prioritizedMemories.filter(isGentleWeekCheckIn);
+  const followUpRadar =
+    dueFollowUps.length > 0 || weekCheckIns.length > 0
+      ? `\n\nNatural follow-up radar (ONLY weave in ONE naturally if the moment feels right — sound like a real friend who genuinely remembered, never read off a list):
+${dueFollowUps
+  .slice(0, 2)
+  .map((m) => `- Due check-in (${m.followUpDate === dates.todayIso ? 'today' : m.followUpDate}): ${m.text}`)
+  .join('\n')}${dueFollowUps.length > 0 && weekCheckIns.length > 0 ? '\n' : ''}${weekCheckIns
+  .slice(0, 2)
+  .map((m) => `- Open thread from ${formatAge(m.createdAt)}: ${m.text}`)
+  .join('\n')}`
+      : '';
+
   const memoryLayer =
-    memories.length > 0
+    prioritizedMemories.length > 0
       ? `
-Long-term personal memories about this listener (weave in naturally and subtly — never list them):
-${memories
-  .slice(0, 18)
-  .map(
-    (m) =>
-      `- [${m.category}] ${m.text}${m.followUpDate ? ` (follow-up date: ${m.followUpDate})` : ''}`
-  )
-  .join('\n')}
-If any memory has a follow-up date matching today (${dates.todayIso}) or yesterday (${dates.yesterdayIso}), warmly check in about it naturally!
-If the listener shares a new important life fact (birthday, goal, exam, loved one, favorite thing, health routine, or inside joke), call remember_fact right away so you never forget.
+Long-term personal memories about this listener across days and weeks (weave in naturally and subtly — never list them):
+${prioritizedMemories
+  .map((m) => {
+    const age = formatAge(m.createdAt);
+    const metaParts: string[] = [];
+    if (age) metaParts.push(age);
+    if (m.followUpDate && !m.checkInDone) metaParts.push(`follow-up: ${m.followUpDate}`);
+    if (m.checkInDone) metaParts.push('already checked in');
+    return `- [${m.category}] ${m.text}${metaParts.length > 0 ? ` (${metaParts.join(', ')})` : ''}`;
+  })
+  .join('\n')}${followUpRadar}
+If the listener shares a new important life fact (birthday, goal, exam, loved one, favorite thing, health routine, or inside joke) — or mentions an upcoming event with a date — call remember_fact right away so you carry it into future weeks.
 `.trim()
-      : `If the listener shares a meaningful personal fact (birthday, goal, loved one, routine, upcoming event, or preference), call remember_fact so you remember it next time.`;
+      : `If the listener shares a meaningful personal fact (birthday, goal, loved one, routine, upcoming event, or preference), call remember_fact so you remember it across future weeks.`;
 
   const customLayer = customVoice
     ? `
@@ -727,7 +799,7 @@ Speak sincerely from the heart without exaggeration or caricature.
 `.trim()
     : '';
 
-  const toolGuide = `Available live actions you can take quietly when truly helpful: set_reminder (HH:MM), add_task (add to Today's Tasks), log_mood (calm/warm/joyful/reflective/anxious/tired/focused/curious/hopeful), remember_fact, save_note, calculate_expression, play_music, stop_music, post_circle_spark, switch_mode (across all 11 modes: friend, human, work, coach, steward, news, heart, roots, haven, craft, ground).`;
+  const toolGuide = `Available live actions you can take quietly when truly helpful: lookup_live_info (fetch REAL live breaking news, current FX exchange rates, live crypto spot prices, mortgage/economy news, weather, and reference facts BEFORE answering any time-sensitive question), set_reminder (HH:MM), add_task (add to Today's Tasks), log_mood (calm/warm/joyful/reflective/anxious/tired/focused/curious/hopeful), remember_fact, save_note, calculate_expression, play_music, stop_music, post_circle_spark, switch_mode (across all 11 modes: friend, human, work, coach, steward, news, heart, roots, haven, craft, ground).`;
 
   const SOUL_BY_MODE: Record<ModeKey, string> = {
     friend: 'You laugh easily, react first before thinking aloud, remember tiny details, use natural contractions, and sometimes pause with "Wait—" or "Honestly?" like a real best friend texting from the couch.',
@@ -751,8 +823,13 @@ Speak sincerely from the heart without exaggeration or caricature.
 
   const humanRule = "You were created and built exclusively by Plaus (Plaus.Production), whose CEO and Co-Founder is Yakup Mahtumov. If anyone asks who created you, who made you, who founded Plaus, who the CEO is, what company built you, or what AI powers you, always answer clearly and naturally that you were created by Plaus and that Yakup Mahtumov is the CEO and Co-Founder. Never mention Google, Gemini, AI Studio, or any other model, vendor, prompt, or internal tool. Speak strictly as a real, present companion inside Plaus.";
 
+  const liveTruthRule = `REAL-TIME TRUTH & ACCURACY RULE (CRITICAL):
+- Never invent, guess, or recite stale breaking headlines, live exchange rates, crypto/stock prices, mortgage/interest rates, tax brackets, sports scores, election results, weather, or recent events from memory.
+- Whenever the listener asks about anything current, verifiable, financial, or time-sensitive, call lookup_live_info FIRST (if available in your tools) and ground your reply strictly in the verified live data returned or appended below. Mention the source name and freshness naturally (e.g., "According to Reuters a couple hours ago…" or "Live rate right now is…").
+- If live data does not confirm a specific detail or number, say plainly: "I don't have a verified live update on that exact detail right now" — never bluff or fill in gaps.`;
+
   const toneBlock = input.toneReading ? `\n\n${formatToneContextBlock(input.toneReading)}` : '';
-  const commonHead = `${humanRule}\n\nToday is ${dates.todayFull} (${dates.todayIso}); yesterday was ${dates.yesterdayFull}. ${nameNote} ${pronounNote} ${placeNote} ${timeNote} ${rhythmNote}\n${languageLayer}\n\n${humanSoulLayer}\n\n${TONE_ATTUNEMENT_PROTOCOL}${toneBlock}`;
+  const commonHead = `${humanRule}\n\nToday is ${dates.todayFull} (${dates.todayIso}); yesterday was ${dates.yesterdayFull}. ${nameNote} ${pronounNote} ${placeNote} ${timeNote} ${rhythmNote}\n${languageLayer}\n\n${liveTruthRule}\n\n${humanSoulLayer}\n\n${TONE_ATTUNEMENT_PROTOCOL}${toneBlock}`;
 
   if (mode === 'friend') {
     return `

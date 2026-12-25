@@ -73,6 +73,18 @@ function ensureDirs() {
   }
 }
 
+function safeFileInDir(baseDir: string, id: string): string | null {
+  const cleanId = path.basename(id).replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId || cleanId !== id) return null;
+  const resolvedBase = path.resolve(baseDir);
+  const resolved = path.resolve(resolvedBase, `${cleanId}.bin`);
+  if (!resolved.startsWith(resolvedBase + path.sep)) return null;
+  return resolved;
+}
+
+const MAX_SYNC_SPACES = 2000;
+const MAX_SYNC_CODE_RE = /^[A-Z0-9-]{4,14}$/;
+
 const OPEN_TABLE_PROMPTS = [
   'What small moment made today feel lighter?',
   'What song instantly feels like home to you?',
@@ -177,9 +189,16 @@ function loadState(): PersistedState {
 function saveState() {
   if (!cachedState) return;
   ensureDirs();
+  const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(STATE_FILE, JSON.stringify(cachedState, null, 2), 'utf-8');
+    fs.writeFileSync(tmpFile, JSON.stringify(cachedState, null, 2), 'utf-8');
+    fs.renameSync(tmpFile, STATE_FILE);
   } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // Ignore cleanup errors
+    }
     console.error('Failed to persist state:', err);
   }
 }
@@ -224,9 +243,13 @@ export function deleteVoiceProfile(id: string): boolean {
   state.voices = state.voices.filter((v) => v.id !== id);
   if (state.voices.length !== before) {
     saveState();
-    const samplePath = path.join(SAMPLES_DIR, `${id}.bin`);
-    if (fs.existsSync(samplePath)) {
-      fs.unlinkSync(samplePath);
+    const samplePath = safeFileInDir(SAMPLES_DIR, id);
+    if (samplePath && fs.existsSync(samplePath)) {
+      try {
+        fs.unlinkSync(samplePath);
+      } catch {
+        // Ignore cleanup errors
+      }
     }
     return true;
   }
@@ -236,9 +259,8 @@ export function deleteVoiceProfile(id: string): boolean {
 export function getVoiceSamplePath(id: string): { filePath: string; mimeType: string } | null {
   const voice = getVoiceProfile(id);
   if (!voice || !voice.hasSampleAudio) return null;
-  const safeId = path.basename(id);
-  const filePath = path.join(SAMPLES_DIR, `${safeId}.bin`);
-  if (!fs.existsSync(filePath)) return null;
+  const filePath = safeFileInDir(SAMPLES_DIR, id);
+  if (!filePath || !fs.existsSync(filePath)) return null;
   return { filePath, mimeType: voice.sampleMimeType || 'audio/webm' };
 }
 
@@ -307,7 +329,20 @@ export function addCircleMessage(
   };
   circle.messages.push(record);
   if (circle.messages.length > 180) {
+    const removed = circle.messages.slice(0, circle.messages.length - 180);
     circle.messages = circle.messages.slice(-180);
+    for (const old of removed) {
+      if (old.hasAudio) {
+        const oldPath = safeFileInDir(POSTCARDS_DIR, old.id);
+        if (oldPath && fs.existsSync(oldPath)) {
+          try {
+            fs.unlinkSync(oldPath);
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+      }
+    }
   }
   saveState();
   return record;
@@ -321,9 +356,8 @@ export function getPostcardAudioPath(
   if (!circle) return null;
   const msg = circle.messages.find((m) => m.id === msgId);
   if (!msg || !msg.hasAudio) return null;
-  const safeId = path.basename(msgId);
-  const filePath = path.join(POSTCARDS_DIR, `${safeId}.bin`);
-  if (!fs.existsSync(filePath)) return null;
+  const filePath = safeFileInDir(POSTCARDS_DIR, msgId);
+  if (!filePath || !fs.existsSync(filePath)) return null;
   return { filePath, mimeType: msg.audioMimeType || 'audio/webm' };
 }
 
@@ -332,11 +366,20 @@ export function findCircleByInviteCode(code: string): StoredCircle | undefined {
   return loadState().circles.find((c) => c.inviteCode.toUpperCase() === normalized);
 }
 
+function pruneSyncSpaces(spaces: Record<string, SyncSpace>) {
+  const keys = Object.keys(spaces);
+  if (keys.length <= MAX_SYNC_SPACES) return;
+  keys.sort((a, b) => (spaces[a]?.updatedAt || '').localeCompare(spaces[b]?.updatedAt || ''));
+  for (let i = 0; i < keys.length - MAX_SYNC_SPACES; i++) {
+    delete spaces[keys[i]];
+  }
+}
+
 // Cross-device Sync Spaces (zero external accounts required)
 export function createSyncSpace(payload: Record<string, unknown>): SyncSpace {
   const state = loadState();
   let code = `PLS-${crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 5)}`;
-  while (state.syncSpaces[code]) {
+  while (Object.prototype.hasOwnProperty.call(state.syncSpaces, code)) {
     code = `PLS-${crypto.randomBytes(3).toString('hex').toUpperCase().slice(0, 5)}`;
   }
   const space: SyncSpace = {
@@ -345,24 +388,29 @@ export function createSyncSpace(payload: Record<string, unknown>): SyncSpace {
     updatedAt: new Date().toISOString(),
   };
   state.syncSpaces[code] = space;
+  pruneSyncSpaces(state.syncSpaces);
   saveState();
   return space;
 }
 
 export function getSyncSpace(code: string): SyncSpace | null {
   const normalized = code.trim().toUpperCase();
-  return loadState().syncSpaces[normalized] || null;
+  if (!MAX_SYNC_CODE_RE.test(normalized)) return null;
+  const spaces = loadState().syncSpaces;
+  return Object.prototype.hasOwnProperty.call(spaces, normalized) ? spaces[normalized] : null;
 }
 
-export function upsertSyncSpace(code: string, payload: Record<string, unknown>): SyncSpace {
-  const state = loadState();
+export function upsertSyncSpace(code: string, payload: Record<string, unknown>): SyncSpace | null {
   const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 14);
+  if (!MAX_SYNC_CODE_RE.test(normalized)) return null;
+  const state = loadState();
   const space: SyncSpace = {
     code: normalized,
     payload,
     updatedAt: new Date().toISOString(),
   };
   state.syncSpaces[normalized] = space;
+  pruneSyncSpaces(state.syncSpaces);
   saveState();
   return space;
 }
