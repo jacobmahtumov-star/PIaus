@@ -463,8 +463,17 @@ export interface MemoryFact {
   text: string;
   category: MemoryCategory;
   followUpDate?: string; // YYYY-MM-DD optional check-in date
+  lastCheckedInAt?: string; // YYYY-MM-DD last time companion followed up
+  checkInDone?: boolean;
   source?: 'auto' | 'manual' | 'voice';
   createdAt: string;
+}
+
+export interface PinnedPersonality {
+  id: string; // `${mode}:${styleId}`
+  mode: ModeId;
+  styleId: string;
+  label: string;
 }
 
 export interface MoodCheckIn {
