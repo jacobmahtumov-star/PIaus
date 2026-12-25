@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
+  BookmarkCheck,
   BookmarkPlus,
   CalendarClock,
   Camera,
@@ -70,7 +72,7 @@ import {
   stopWavPlayback,
 } from './audio/voiceClient';
 import { LiveProsodyTracker } from './audio/prosodyAnalyzer';
-import { getCompanionLivingState } from './utils/livingPresence';
+import { findGentleFollowUp, getCompanionLivingState } from './utils/livingPresence';
 import {
   playModeShiftChime,
   playPulseChime,
@@ -130,6 +132,7 @@ import {
   type NavTab,
   type NewsStory,
   type NewsStyleId,
+  type PinnedPersonality,
   type PriorityTask,
   type Reminder,
   type RootsStyleId,
@@ -192,6 +195,7 @@ interface LocalPersisted {
   calmMode: boolean;
   onboarded: boolean;
   pinnedModes: ModeId[];
+  pinnedPersonalities: PinnedPersonality[];
   textSize: 'normal' | 'large';
   voiceSpeed: number;
   reduceMotion: boolean;
@@ -267,6 +271,7 @@ function loadLocal(): LocalPersisted {
     calmMode: true,
     onboarded: false,
     pinnedModes: [],
+    pinnedPersonalities: [],
     textSize: 'normal',
     voiceSpeed: 1,
     reduceMotion: false,
@@ -365,6 +370,20 @@ function loadLocal(): LocalPersisted {
             .filter((m): m is ModeId => ALL_MODE_IDS.includes(m as ModeId))
             .slice(0, 4)
         : [],
+      pinnedPersonalities: Array.isArray(parsed.pinnedPersonalities)
+        ? parsed.pinnedPersonalities
+            .filter(
+              (pp): pp is PinnedPersonality =>
+                Boolean(
+                  pp &&
+                    typeof pp.id === 'string' &&
+                    typeof pp.styleId === 'string' &&
+                    typeof pp.label === 'string' &&
+                    ALL_MODE_IDS.includes(pp.mode as ModeId)
+                )
+            )
+            .slice(0, 5)
+        : [],
       textSize: parsed.textSize === 'large' ? 'large' : 'normal',
       voiceSpeed:
         typeof parsed.voiceSpeed === 'number' && Number.isFinite(parsed.voiceSpeed)
@@ -462,6 +481,9 @@ export default function App() {
   const [onboarded, setOnboarded] = useState(initial.onboarded);
   const [welcomeOpen, setWelcomeOpen] = useState(!initial.onboarded);
   const [pinnedModes, setPinnedModes] = useState<ModeId[]>(initial.pinnedModes);
+  const [pinnedPersonalities, setPinnedPersonalities] = useState<PinnedPersonality[]>(
+    initial.pinnedPersonalities
+  );
   const [textSize, setTextSize] = useState<'normal' | 'large'>(initial.textSize);
   const [voiceSpeed, setVoiceSpeed] = useState<number>(initial.voiceSpeed);
   const [reduceMotion, setReduceMotion] = useState<boolean>(initial.reduceMotion);
@@ -697,6 +719,7 @@ export default function App() {
       calmMode,
       onboarded,
       pinnedModes,
+      pinnedPersonalities,
       textSize,
       voiceSpeed,
       reduceMotion,
@@ -735,6 +758,7 @@ export default function App() {
       notes,
       onboarded,
       pinnedModes,
+      pinnedPersonalities,
       practiceLanguage,
       priorities,
       pronouns,
@@ -817,6 +841,22 @@ export default function App() {
     if (Array.isArray(p.pinnedModes)) {
       setPinnedModes(
         p.pinnedModes.filter((m): m is ModeId => ALL_MODE_IDS.includes(m as ModeId)).slice(0, 4)
+      );
+    }
+    if (Array.isArray(p.pinnedPersonalities)) {
+      setPinnedPersonalities(
+        p.pinnedPersonalities
+          .filter(
+            (pp): pp is PinnedPersonality =>
+              Boolean(
+                pp &&
+                  typeof pp.id === 'string' &&
+                  typeof pp.styleId === 'string' &&
+                  typeof pp.label === 'string' &&
+                  ALL_MODE_IDS.includes(pp.mode as ModeId)
+              )
+          )
+          .slice(0, 5)
       );
     }
     if (p.textSize === 'normal' || p.textSize === 'large') setTextSize(p.textSize);
@@ -1024,6 +1064,7 @@ export default function App() {
     setCalmMode(true);
     setLiveTranscript([]);
     setPinnedModes([]);
+    setPinnedPersonalities([]);
     setTextSize('normal');
     setVoiceSpeed(1);
     setReduceMotion(false);
@@ -1069,7 +1110,11 @@ export default function App() {
               createdAt: new Date().toISOString(),
             })
           );
-          setMemories((prev) => [...added, ...prev].slice(0, 120));
+          setMemories((prev) => {
+            const existingNorm = new Set(prev.map((x) => x.text.trim().toLowerCase()));
+            const unique = added.filter((x) => !existingNorm.has(x.text.trim().toLowerCase()));
+            return [...unique, ...prev].slice(0, 120);
+          });
           showToast(`Remembered: ${added[0].text}`);
         }
       })
@@ -1432,17 +1477,37 @@ export default function App() {
           ? rawCat
           : 'preference') as MemoryCategory;
         if (memText) {
-          setMemories((prev) => [
-            {
-              id: `mem_${Date.now()}`,
-              text: memText,
-              category,
-              followUpDate: typeof p.followUpDate === 'string' ? p.followUpDate : undefined,
-              source: 'voice',
-              createdAt: new Date().toISOString(),
-            },
-            ...prev,
-          ]);
+          const normalized = memText.toLowerCase();
+          setMemories((prev) => {
+            const existingIdx = prev.findIndex(
+              (m) => m.text.trim().toLowerCase() === normalized
+            );
+            if (existingIdx >= 0) {
+              const updated = [...prev];
+              updated[existingIdx] = {
+                ...updated[existingIdx],
+                category,
+                followUpDate:
+                  typeof p.followUpDate === 'string'
+                    ? p.followUpDate
+                    : updated[existingIdx].followUpDate,
+                checkInDone: false,
+                createdAt: new Date().toISOString(),
+              };
+              return updated;
+            }
+            return [
+              {
+                id: `mem_${Date.now()}`,
+                text: memText,
+                category,
+                followUpDate: typeof p.followUpDate === 'string' ? p.followUpDate : undefined,
+                source: 'voice' as const,
+                createdAt: new Date().toISOString(),
+              },
+              ...prev,
+            ].slice(0, 120);
+          });
           showToast(`Remembered: ${memText}`);
         }
       } else if (action.type === 'add_task') {
@@ -1579,10 +1644,13 @@ export default function App() {
             city,
             language: languageRef.current,
             practiceLanguage: practiceRef.current,
-            memories: memoriesRef.current.slice(0, 18).map((m) => ({
+            memories: memoriesRef.current.slice(0, 32).map((m) => ({
               text: m.text,
               category: m.category,
               followUpDate: m.followUpDate,
+              createdAt: m.createdAt,
+              lastCheckedInAt: m.lastCheckedInAt,
+              checkInDone: m.checkInDone,
             })),
             people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
               name: person.name,
@@ -1756,10 +1824,13 @@ export default function App() {
             city,
             language: languageRef.current,
             practiceLanguage: practiceRef.current,
-            memories: memoriesRef.current.slice(0, 18).map((m) => ({
+            memories: memoriesRef.current.slice(0, 32).map((m) => ({
               text: m.text,
               category: m.category,
               followUpDate: m.followUpDate,
+              createdAt: m.createdAt,
+              lastCheckedInAt: m.lastCheckedInAt,
+              checkInDone: m.checkInDone,
             })),
             people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
               name: person.name,
@@ -1882,10 +1953,13 @@ export default function App() {
             city,
             language: languageRef.current,
             practiceLanguage: practiceRef.current,
-            memories: memoriesRef.current.slice(0, 18).map((m) => ({
+            memories: memoriesRef.current.slice(0, 32).map((m) => ({
               text: m.text,
               category: m.category,
               followUpDate: m.followUpDate,
+              createdAt: m.createdAt,
+              lastCheckedInAt: m.lastCheckedInAt,
+              checkInDone: m.checkInDone,
             })),
             people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
               name: person.name,
@@ -2036,10 +2110,13 @@ export default function App() {
             city,
             language: languageRef.current,
             practiceLanguage: practiceRef.current,
-            memories: memoriesRef.current.slice(0, 18).map((m) => ({
+            memories: memoriesRef.current.slice(0, 32).map((m) => ({
               text: m.text,
               category: m.category,
               followUpDate: m.followUpDate,
+              createdAt: m.createdAt,
+              lastCheckedInAt: m.lastCheckedInAt,
+              checkInDone: m.checkInDone,
             })),
             people: lovedPeopleRef.current.slice(0, 10).map((person) => ({
               name: person.name,
@@ -2415,6 +2492,71 @@ export default function App() {
                       : mode === 'human'
                         ? HUMAN_STYLES.find((s) => s.id === humanStyle)?.label || 'Council'
                         : CRAFT_STYLES.find((s) => s.id === craftStyle)?.label || 'Muse';
+
+  const activePersonalityPinId = `${mode}:${activeStyleId}`;
+  const isCurrentPersonalityPinned = pinnedPersonalities.some(
+    (pp) => pp.id === activePersonalityPinId
+  );
+
+  const handleTogglePinPersonality = useCallback(() => {
+    const id = `${mode}:${activeStyleId}`;
+    setPinnedPersonalities((prev) => {
+      if (prev.some((pp) => pp.id === id)) {
+        showToast(`Unpinned ${activeMeta.companionName} · ${activeStyleLabel}`);
+        return prev.filter((pp) => pp.id !== id);
+      }
+      if (prev.length >= 5) {
+        showToast('You can pin up to 5 favorite personalities.');
+        return prev;
+      }
+      showToast(`Pinned ${activeMeta.companionName} · ${activeStyleLabel}`);
+      return [...prev, { id, mode, styleId: activeStyleId, label: activeStyleLabel }];
+    });
+  }, [activeMeta.companionName, activeStyleId, activeStyleLabel, mode, showToast]);
+
+  const handleJumpToPinnedPersonality = useCallback(
+    (pp: PinnedPersonality) => {
+      setNavTab('talk');
+      handleSelectMode(pp.mode);
+      if (pp.mode === 'friend') handleSelectFriendStyle(pp.styleId as FriendStyleId);
+      else if (pp.mode === 'work') handleSelectWorkStyle(pp.styleId as WorkStyleId);
+      else if (pp.mode === 'news') handleSelectNewsStyle(pp.styleId as NewsStyleId);
+      else if (pp.mode === 'coach') handleSelectCoachStyle(pp.styleId as CoachStyleId);
+      else if (pp.mode === 'heart') handleSelectHeartStyle(pp.styleId as HeartStyleId);
+      else if (pp.mode === 'haven') handleSelectHavenStyle(pp.styleId as HavenStyleId);
+      else if (pp.mode === 'craft') handleSelectCraftStyle(pp.styleId as CraftStyleId);
+      else if (pp.mode === 'roots') handleSelectRootsStyle(pp.styleId as RootsStyleId);
+      else if (pp.mode === 'steward') handleSelectStewardStyle(pp.styleId as StewardStyleId);
+      else if (pp.mode === 'ground') handleSelectGroundStyle(pp.styleId as GroundStyleId);
+      else if (pp.mode === 'human') handleSelectHumanStyle(pp.styleId as HumanStyleId);
+    },
+    [
+      handleSelectCoachStyle,
+      handleSelectCraftStyle,
+      handleSelectFriendStyle,
+      handleSelectGroundStyle,
+      handleSelectHavenStyle,
+      handleSelectHeartStyle,
+      handleSelectHumanStyle,
+      handleSelectMode,
+      handleSelectNewsStyle,
+      handleSelectRootsStyle,
+      handleSelectStewardStyle,
+      handleSelectWorkStyle,
+    ]
+  );
+
+  const handleMarkMemoryCheckedIn = useCallback((id: string) => {
+    const today = todayDateKey();
+    setMemories((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, checkInDone: true, lastCheckedInAt: today } : m))
+    );
+  }, []);
+
+  const gentleFollowUp = useMemo(
+    () => findGentleFollowUp(memories, todayDateKey()),
+    [memories]
+  );
 
   const starterPrompts = getStarterPrompts(mode, activeStyleId);
   const currentVibeTitle = MUSIC_VIBES.find((v) => v.id === playingVibe)?.title;
@@ -2976,24 +3118,51 @@ export default function App() {
 
               {/* Centerpiece Voice Orb */}
               <div className="flex-1 flex flex-col items-center justify-center py-4">
-                <button
-                  type="button"
-                  onClick={() => setNavTab('voices')}
-                  className="text-xs text-[#9E978B] hover:text-[#F5F2EC] mb-2 text-center transition-colors cursor-pointer inline-flex items-center gap-1.5 flex-wrap justify-center"
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-700 ${
-                      !reduceMotion && voiceState === 'idle' ? 'animate-pulse' : ''
+                <div className="mb-2 flex items-center justify-center gap-1.5 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setNavTab('voices')}
+                    className="text-xs text-[#9E978B] hover:text-[#F5F2EC] text-center transition-colors cursor-pointer inline-flex items-center gap-1.5 flex-wrap justify-center"
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-700 ${
+                        !reduceMotion && voiceState === 'idle' ? 'animate-pulse' : ''
+                      }`}
+                      style={{ backgroundColor: livingPresence.auraTint }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#F5F2EC] font-medium">{activeVoiceLabel}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span style={{ color: activeMeta.accentHex }}>{activeStyleLabel}</span>
+                    <span aria-hidden="true"> · </span>
+                    <span className="transition-all duration-500">{livingPresence.feeling}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePinPersonality}
+                    aria-label={
+                      isCurrentPersonalityPinned
+                        ? 'Unpin this personality'
+                        : 'Pin this personality to favorites'
+                    }
+                    title={
+                      isCurrentPersonalityPinned
+                        ? 'Pinned favorite (tap to unpin)'
+                        : 'Pin favorite personality'
+                    }
+                    className={`p-1 rounded-full transition-colors cursor-pointer ${
+                      isCurrentPersonalityPinned
+                        ? 'text-[#E8A054] hover:text-[#F5F2EC]'
+                        : 'text-[#7C766C] hover:text-[#F5F2EC]'
                     }`}
-                    style={{ backgroundColor: livingPresence.auraTint }}
-                    aria-hidden="true"
-                  />
-                  <span className="text-[#F5F2EC] font-medium">{activeVoiceLabel}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span style={{ color: activeMeta.accentHex }}>{activeStyleLabel}</span>
-                  <span aria-hidden="true"> · </span>
-                  <span className="transition-all duration-500">{livingPresence.feeling}</span>
-                </button>
+                  >
+                    {isCurrentPersonalityPinned ? (
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <Bookmark className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
 
                 <VoiceOrb
                   accentHex={activeMeta.accentHex}
@@ -3095,6 +3264,66 @@ export default function App() {
 
                 {voiceState === 'idle' && lastTwoLines.length === 0 && (
                   <div className="mt-4 flex flex-col items-center gap-3 w-full max-w-xl px-2">
+                    {gentleFollowUp && (
+                      <div className="inline-flex items-center gap-2 pl-3 pr-2 py-1.5 rounded-full bg-white/[0.035] border border-white/[0.09] text-[11px] text-[#C8C1B5] max-w-full animate-plaus-in">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: activeMeta.accentHex }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-[#9E978B] shrink-0">{gentleFollowUp.hintLabel}:</span>
+                        <span className="text-[#F5F2EC] truncate max-w-[190px] sm:max-w-[260px]">
+                          {gentleFollowUp.memory.text}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const memText = gentleFollowUp.memory.text;
+                            handleMarkMemoryCheckedIn(gentleFollowUp.memory.id);
+                            sendTurnMessage(`Check in with me naturally about: ${memText}`);
+                          }}
+                          className="px-2 py-0.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[#F5F2EC] font-medium shrink-0 cursor-pointer transition-colors"
+                        >
+                          Check in
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMarkMemoryCheckedIn(gentleFollowUp.memory.id)}
+                          aria-label="Dismiss follow-up"
+                          className="p-0.5 text-[#7C766C] hover:text-[#F5F2EC] shrink-0 cursor-pointer transition-colors"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                    {pinnedPersonalities.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        {pinnedPersonalities.map((pp) => {
+                          const meta = MODE_META[pp.mode];
+                          const isCurrent = pp.id === activePersonalityPinId;
+                          return (
+                            <button
+                              key={pp.id}
+                              type="button"
+                              onClick={() => handleJumpToPinnedPersonality(pp)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border transition-colors cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-white/[0.1] border-white/25 text-[#F5F2EC]'
+                                  : 'bg-white/[0.025] hover:bg-white/[0.06] border-white/[0.08] text-[#B4ADA1] hover:text-[#F5F2EC]'
+                              }`}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: meta?.accentHex || '#E8A054' }}
+                              />
+                              <span>
+                                {meta?.companionName || pp.mode} · {pp.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-center gap-1.5">
                       {starterPrompts.slice(0, 3).map((prompt) => (
                         <button
@@ -3493,6 +3722,7 @@ export default function App() {
               showToast('Saved to memory.');
             }}
             onDeleteMemory={(id) => setMemories((prev) => prev.filter((m) => m.id !== id))}
+            onMarkMemoryCheckedIn={handleMarkMemoryCheckedIn}
             moodHistory={moodHistory}
             onLogMood={(e) => {
               setEmotion(e);
@@ -3982,6 +4212,8 @@ export default function App() {
         letters={letters}
         savedPhrases={bridgeSavedPhrases}
         archive={archive}
+        pinnedPersonalities={pinnedPersonalities}
+        onSelectPinnedPersonality={handleJumpToPinnedPersonality}
         onAskPrompt={(prompt) => {
           setNavTab('talk');
           sendTurnMessage(prompt);
