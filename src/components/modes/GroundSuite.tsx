@@ -370,7 +370,7 @@ export function GroundSuite({
                   </span>
                   {p.phone && (
                     <a
-                      href={`tel:${p.phone}`}
+                      href={`tel:${p.phone.replace(/[^0-9+*#]/g, '')}`}
                       className="px-2.5 py-1 rounded-lg bg-[#79B89B]/20 text-[#79B89B] font-medium shrink-0 tabular-nums"
                     >
                       Call

@@ -433,11 +433,11 @@ export function NewsSuite({
                   >
                     Play
                   </button>
-                  {firstSource?.url && (
+                  {firstSource?.url && /^https?:\/\//i.test(firstSource.url) && (
                     <a
                       href={firstSource.url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="text-[#9E978B] hover:text-[#F5F2EC] inline-flex items-center gap-1"
                     >
                       {firstSource.domain || 'Verified source'} <ExternalLink className="w-3 h-3" />

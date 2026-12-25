@@ -1,7 +1,23 @@
 import { useMemo, useState } from 'react';
-import { Calculator, Check, Copy, Ear, Loader2, Save, ShieldCheck, Volume2 } from 'lucide-react';
+import { Calculator, Check, Copy, Ear, ExternalLink, Loader2, Save, ShieldCheck, Volume2 } from 'lucide-react';
 import { STEWARD_STYLES, type StewardStyleId } from '../../types/plaus';
 import { DocCheckerPanel } from '../DocCheckerPanel';
+
+interface CitationLink {
+  url: string;
+  title?: string;
+  domain?: string;
+}
+
+function safeSourceUrl(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
 
 interface StewardSuiteProps {
   stewardStyle: StewardStyleId;
@@ -33,6 +49,7 @@ export function StewardSuite({
   const [kind, setKind] = useState<'afford' | 'negotiate' | 'debt' | 'rentbuy' | 'subscriptions'>('afford');
   const [input, setInput] = useState('');
   const [reply, setReply] = useState('');
+  const [citations, setCitations] = useState<CitationLink[]>([]);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -73,8 +90,14 @@ export function StewardSuite({
       });
       const data = await res.json();
       if (data.text) setReply(data.text);
+      setCitations(
+        Array.isArray(data.citations)
+          ? data.citations.filter((c: CitationLink) => Boolean(safeSourceUrl(c?.url))).slice(0, 5)
+          : []
+      );
     } catch {
       setReply('Wait 48 hours, verify your essentials buffer stays intact, and compare the monthly cost against one hour of your calm peace.');
+      setCitations([]);
     } finally {
       setLoading(false);
     }
@@ -243,6 +266,27 @@ export function StewardSuite({
             <p className="text-sm text-[#E5DFD5] leading-relaxed whitespace-pre-wrap plaus-selectable">
               {reply}
             </p>
+            {citations.length > 0 && (
+              <div className="pt-2 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-[#7C766C]">Live sources:</span>
+                {citations.map((c) => {
+                  const href = safeSourceUrl(c.url);
+                  if (!href) return null;
+                  return (
+                    <a
+                      key={href}
+                      href={href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-[11px] text-[#B4ADA1] hover:text-[#F5F2EC] max-w-[220px]"
+                    >
+                      <span className="truncate">{c.domain || c.title || 'Source'}</span>
+                      <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                    </a>
+                  );
+                })}
+              </div>
+            )}
             <div className="flex items-center gap-3.5 text-xs flex-wrap">
               <button
                 type="button"

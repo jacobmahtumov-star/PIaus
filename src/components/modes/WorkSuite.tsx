@@ -367,17 +367,20 @@ export function WorkSuite({
               </div>
               {solveCitations.length > 0 && (
                 <div className="pt-2 border-t border-white/[0.06] flex flex-wrap gap-x-3 gap-y-1">
-                  {solveCitations.slice(0, 4).map((c, i) => (
-                    <a
-                      key={c.url}
-                      href={c.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-[#8AB4D8] hover:underline truncate max-w-[200px]"
-                    >
-                      {c.domain || c.title || `Source ${i + 1}`}
-                    </a>
-                  ))}
+                  {solveCitations
+                    .slice(0, 4)
+                    .filter((c) => /^https?:\/\//i.test(c.url))
+                    .map((c, i) => (
+                      <a
+                        key={c.url}
+                        href={c.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] text-[#8AB4D8] hover:underline truncate max-w-[200px]"
+                      >
+                        {c.domain || c.title || `Source ${i + 1}`}
+                      </a>
+                    ))}
                 </div>
               )}
             </div>
