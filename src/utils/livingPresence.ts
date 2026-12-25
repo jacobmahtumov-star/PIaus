@@ -1,4 +1,4 @@
-import type { ModeId, ToneReading } from '../types/plaus';
+import type { MemoryFact, ModeId, ToneReading } from '../types/plaus';
 import { STYLE_PRESENCE } from './stylePresence';
 
 export type DayPart = 'dawn' | 'morning' | 'afternoon' | 'evening' | 'latenight' | 'nightwatch';
@@ -426,4 +426,67 @@ export function getCompanionLivingState(
     auraOpacity: dayPart === 'nightwatch' || dayPart === 'latenight' ? 0.15 : 0.2,
     orbProfile,
   };
+}
+
+export function formatMemoryAgeLabel(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso.length === 10 ? `${iso}T12:00:00` : iso);
+  if (!Number.isFinite(ts)) return '';
+  const days = Math.floor((Date.now() - ts) / 86400000);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days}d ago`;
+  if (days < 30) {
+    const weeks = Math.round(days / 7);
+    return weeks === 1 ? '1w ago' : `${weeks}w ago`;
+  }
+  const months = Math.max(1, Math.round(days / 30));
+  return months === 1 ? '1mo ago' : `${months}mo ago`;
+}
+
+export interface GentleFollowUp {
+  memory: MemoryFact;
+  kind: 'due' | 'week';
+  hintLabel: string;
+}
+
+export function findGentleFollowUp(memories: MemoryFact[], todayIso: string): GentleFollowUp | null {
+  const daysSince = (iso?: string): number | null => {
+    if (!iso) return null;
+    const ts = Date.parse(iso.length === 10 ? `${iso}T12:00:00` : iso);
+    if (!Number.isFinite(ts)) return null;
+    return Math.floor((Date.now() - ts) / 86400000);
+  };
+
+  const due = memories.find((m) => {
+    if (m.checkInDone || !m.followUpDate) return false;
+    const d = daysSince(m.followUpDate);
+    return d !== null && d >= 0 && d <= 21;
+  });
+  if (due) {
+    return {
+      memory: due,
+      kind: 'due',
+      hintLabel: due.followUpDate === todayIso ? 'Check in today' : 'Follow up',
+    };
+  }
+
+  const weekThread = memories.find((m) => {
+    if (m.checkInDone || m.followUpDate) return false;
+    if (m.category !== 'goal' && m.category !== 'care' && m.category !== 'date') return false;
+    const age = daysSince(m.createdAt);
+    if (age === null || age < 7 || age > 45) return false;
+    const lastCheck = daysSince(m.lastCheckedInAt);
+    return lastCheck === null || lastCheck >= 7;
+  });
+  if (weekThread) {
+    const age = formatMemoryAgeLabel(weekThread.createdAt);
+    return {
+      memory: weekThread,
+      kind: 'week',
+      hintLabel: age ? `From ${age}` : 'Check in',
+    };
+  }
+
+  return null;
 }
