@@ -35,7 +35,7 @@ import {
   type PersonContextInput,
   type AdaptiveProfileInput,
 } from './server/personas.ts';
-import { fetchLiveWeather, fetchVerifiedNews } from './server/liveFeeds.ts';
+import { fetchLiveWeather, fetchVerifiedNews, lookupLiveWorldInfo } from './server/liveFeeds.ts';
 import {
   listVoiceProfiles,
   getVoiceProfile,
@@ -84,7 +84,78 @@ const liveAi = new GoogleGenAI({
 });
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/wav',
+  'audio/x-m4a',
+  'audio/aac',
+]);
+function sanitizeAudioMime(raw?: string): string {
+  const clean = (raw || '').split(';')[0].trim().toLowerCase();
+  return ALLOWED_AUDIO_MIMES.has(clean) ? clean : 'audio/webm';
+}
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+  next();
+});
+
+// Lightweight per-IP rate limiter for API routes (memory-bounded)
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateBuckets) {
+    if (v.resetAt <= now) rateBuckets.delete(k);
+  }
+}, 60_000).unref();
+
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health') {
+    next();
+    return;
+  }
+  const ip = req.ip || req.socket.remoteAddress || 'anon';
+  const now = Date.now();
+  const limit = req.method === 'GET' ? 240 : 120;
+  let bucket = rateBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    if (rateBuckets.size >= 10_000) rateBuckets.clear();
+    bucket = { count: 0, resetAt: now + 60_000 };
+    rateBuckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > limit) {
+    res.status(429).json({ error: 'Too many requests right now. Please pause a moment and retry.' });
+    return;
+  }
+  next();
+});
+
 app.use(express.json({ limit: '18mb' }));
+app.use(
+  (
+    err: Error & { status?: number; type?: string },
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err && (err.type === 'entity.parse.failed' || err.type === 'entity.too.large' || err.status === 400)) {
+      res.status(err.type === 'entity.too.large' ? 413 : 400).json({
+        error: err.type === 'entity.too.large' ? 'That upload is too large.' : 'Invalid request payload.',
+      });
+      return;
+    }
+    next(err);
+  }
+);
 
 const server = http.createServer(app);
 
@@ -93,16 +164,20 @@ const liveWss = new WebSocketServer({ noServer: true });
 const circleWss = new WebSocketServer({ noServer: true });
 
 server.on('upgrade', (request, socket, head) => {
-  const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-  if (url.pathname === '/ws/live') {
-    liveWss.handleUpgrade(request, socket, head, (ws) => {
-      liveWss.emit('connection', ws, request);
-    });
-  } else if (url.pathname === '/ws/circles') {
-    circleWss.handleUpgrade(request, socket, head, (ws) => {
-      circleWss.emit('connection', ws, request);
-    });
-  } else {
+  try {
+    const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    if (url.pathname === '/ws/live') {
+      liveWss.handleUpgrade(request, socket, head, (ws) => {
+        liveWss.emit('connection', ws, request);
+      });
+    } else if (url.pathname === '/ws/circles') {
+      circleWss.handleUpgrade(request, socket, head, (ws) => {
+        circleWss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  } catch {
     socket.destroy();
   }
 });
@@ -616,6 +691,21 @@ const LIVE_TOOLS: FunctionDeclaration[] = [
       required: ['text', 'category'],
     },
   },
+  {
+    name: 'lookup_live_info',
+    description:
+      'Fetch real-time verified news, breaking updates, live currency/FX exchange rates, live crypto spot prices, mortgage/economy reporting, weather, or reference facts right now BEFORE answering any current or verifiable question.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Specific search query (e.g. "US mortgage rates today", "100 GBP to USD", "latest news Nigeria", "Bitcoin price")',
+        },
+      },
+      required: ['query'],
+    },
+  },
 ];
 
 // REST-format tools for Plaus.Production conversation turns
@@ -741,6 +831,23 @@ const INTERACTION_TOOLS = [
       required: ['text', 'category'],
     },
   },
+  {
+    type: 'function' as const,
+    name: 'lookup_live_info',
+    description:
+      'Fetch real-time verified news, breaking updates, live currency/FX exchange rates, live crypto spot prices, mortgage/economy reporting, weather, or reference facts right now BEFORE answering any current or verifiable question.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description:
+            'Specific search query (e.g. "US mortgage rates today", "100 GBP to USD", "latest news Nigeria", "Bitcoin price")',
+        },
+      },
+      required: ['query'],
+    },
+  },
 ];
 
 // Full-duplex real-time voice WebSocket bridge
@@ -847,7 +954,7 @@ liveWss.on('connection', (clientWs) => {
           systemInstruction,
         },
         callbacks: {
-          onmessage: (message: LiveServerMessage) => {
+          onmessage: async (message: LiveServerMessage) => {
             const content = message.serverContent;
 
             if (content?.inputTranscription?.text) {
@@ -886,7 +993,29 @@ liveWss.on('connection', (clientWs) => {
               const args = (call.args || {}) as Record<string, unknown>;
               let responsePayload: Record<string, unknown> = { ok: true };
 
-              if (call.name === 'calculate_expression') {
+              if (call.name === 'lookup_live_info') {
+                const q = String(args.query || '').trim();
+                try {
+                  const live = await lookupLiveWorldInfo({
+                    query: q,
+                    mode: currentMode,
+                    city: init.city,
+                  });
+                  responsePayload = {
+                    ok: true,
+                    found: Boolean(live.contextText),
+                    data: live.contextText
+                      ? live.contextText.trim().slice(0, 2600)
+                      : 'No verified live update matched that exact query right now. Be honest and do not guess.',
+                    sources: live.citations.map((c) => c.title || c.domain).filter(Boolean).slice(0, 4),
+                  };
+                } catch {
+                  responsePayload = {
+                    ok: false,
+                    data: 'Live lookup timed out. Be honest that you do not have a verified update right now.',
+                  };
+                }
+              } else if (call.name === 'calculate_expression') {
                 const expr = String(args.expression || '');
                 const calc = evaluateArithmetic(expr);
                 responsePayload = calc.ok
@@ -1153,8 +1282,13 @@ app.get('/api/voices/:id/sample', (req, res) => {
     res.status(404).json({ error: 'Sample not found.' });
     return;
   }
-  res.setHeader('Content-Type', found.mimeType);
-  fs.createReadStream(found.filePath).pipe(res);
+  res.setHeader('Content-Type', sanitizeAudioMime(found.mimeType));
+  const stream = fs.createReadStream(found.filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(404).json({ error: 'Sample not found.' });
+    else res.end();
+  });
+  stream.pipe(res);
 });
 
 app.delete('/api/voices/:id', (req, res) => {
@@ -1191,7 +1325,7 @@ app.post('/api/voices/analyze', async (req, res) => {
       return;
     }
 
-    const cleanMime = mimeType?.split(';')[0] || 'audio/webm';
+    const cleanMime = sanitizeAudioMime(mimeType);
     const audioBuffer = Buffer.from(audioBase64, 'base64');
     if (audioBuffer.length > 12 * 1024 * 1024) {
       res.status(400).json({ error: 'Audio clip is too large. Please keep it under 12 MB.' });
@@ -1488,44 +1622,15 @@ app.post('/api/converse', async (req, res) => {
 
     const resolved = resolveVoiceConfig(activeMode, voiceProfileId);
 
-    // Inject verified live news or weather context instantaneously when relevant
-    const lowerQ = userText.toLowerCase();
-    const wantsNews =
-      activeMode === 'news' ||
-      /(news|headline|happened yesterday|happening in|nigeria|world today|breaking|latest|update)/.test(
-        lowerQ
-      );
-    const wantsWeather = /(weather|forecast|temperature|rain today|cold outside|hot outside)/.test(
-      lowerQ
-    );
-
-    let liveContext = '';
-    let liveCitations: Array<{ url: string; title?: string; domain?: string }> = [];
-
-    const [toneReading, newsData, weatherData] = await Promise.all([
+    const [toneReading, liveInfo] = await Promise.all([
       precomputedTone
         ? Promise.resolve(precomputedTone)
         : analyzeToneFromText(userText, history),
-      wantsNews
-        ? fetchVerifiedNews({
-            timeframe: lowerQ.includes('yesterday')
-              ? 'yesterday'
-              : lowerQ.includes('week')
-                ? 'week'
-                : 'today',
-            region: lowerQ.includes('nigeria')
-              ? 'Nigeria'
-              : lowerQ.includes('africa')
-                ? 'Africa'
-                : 'World',
-            query:
-              !lowerQ.includes('headline') && !lowerQ.includes('happened yesterday')
-                ? userText.slice(0, 48)
-                : undefined,
-            limit: 5,
-          })
-        : Promise.resolve(null),
-      wantsWeather ? fetchLiveWeather(city || 'London') : Promise.resolve(null),
+      lookupLiveWorldInfo({
+        query: userText,
+        mode: activeMode,
+        city: city || '',
+      }),
     ]);
 
     const systemInstruction = buildModeSystemInstruction({
@@ -1558,15 +1663,8 @@ app.post('/api/converse', async (req, res) => {
       toneReading,
     });
 
-    if (newsData && newsData.stories.length > 0) {
-      liveContext += `\n\nVerified Live News (${newsData.timeframeLabel}):\n${newsData.stories
-        .map((s, i) => `${i + 1}. [${s.sourceName}, ${s.publishedHint}] ${s.headline} — ${s.summary}`)
-        .join('\n')}`;
-      liveCitations = newsData.stories.flatMap((s) => s.sources).slice(0, 4);
-    }
-    if (weatherData) {
-      liveContext += `\n\nLive Weather:\n${weatherData.summary}`;
-    }
+    const liveContext = liveInfo.contextText;
+    const liveCitations = liveInfo.citations;
 
     const recentHistory = (history ?? []).slice(-8);
     const historyBlock =
@@ -1607,31 +1705,65 @@ app.post('/api/converse', async (req, res) => {
       );
 
       if (calls.length > 0) {
-        const resultSteps = calls.map((call) => {
-          const args = (call.arguments || {}) as Record<string, unknown>;
-          let resultObj: Record<string, unknown> = { ok: true, applied: args };
+        const resultSteps = await Promise.all(
+          calls.map(async (call) => {
+            const args = (call.arguments || {}) as Record<string, unknown>;
+            let resultObj: Record<string, unknown> = { ok: true, applied: args };
 
-          if (call.name === 'calculate_expression') {
-            const expr = String(args.expression || '');
-            const calc = evaluateArithmetic(expr);
-            resultObj = calc.ok
-              ? { ok: true, result: calc.formatted, numeric: calc.value }
-              : { ok: false, error: calc.error };
-            actions.push({
-              type: 'calculate_expression',
-              payload: { expression: expr, ...resultObj },
-            });
-          } else if (call.name) {
-            actions.push({ type: call.name, payload: args });
-          }
+            if (call.name === 'lookup_live_info') {
+              const q = String(args.query || '').trim();
+              try {
+                const fetched = await lookupLiveWorldInfo({
+                  query: q,
+                  mode: activeMode,
+                  city: city || '',
+                });
+                if (fetched.citations.length > 0) {
+                  const seenUrls = new Set(citations.map((c) => c.url));
+                  for (const c of fetched.citations) {
+                    if (c.url && !seenUrls.has(c.url)) {
+                      seenUrls.add(c.url);
+                      citations.push(c);
+                    }
+                  }
+                  citations = citations.slice(0, 6);
+                }
+                resultObj = {
+                  ok: true,
+                  found: Boolean(fetched.contextText),
+                  data: fetched.contextText
+                    ? fetched.contextText.trim().slice(0, 2600)
+                    : 'No verified live update matched that exact query right now. Be honest and do not guess.',
+                  sources: fetched.citations.map((c) => c.title || c.domain).filter(Boolean).slice(0, 4),
+                };
+              } catch {
+                resultObj = {
+                  ok: false,
+                  data: 'Live lookup timed out. Be honest that you do not have a verified update right now.',
+                };
+              }
+            } else if (call.name === 'calculate_expression') {
+              const expr = String(args.expression || '');
+              const calc = evaluateArithmetic(expr);
+              resultObj = calc.ok
+                ? { ok: true, result: calc.formatted, numeric: calc.value }
+                : { ok: false, error: calc.error };
+              actions.push({
+                type: 'calculate_expression',
+                payload: { expression: expr, ...resultObj },
+              });
+            } else if (call.name) {
+              actions.push({ type: call.name, payload: args });
+            }
 
-          return {
-            type: 'function_result' as const,
-            call_id: call.id,
-            name: call.name,
-            result: JSON.stringify(resultObj),
-          };
-        });
+            return {
+              type: 'function_result' as const,
+              call_id: call.id,
+              name: call.name,
+              result: JSON.stringify(resultObj),
+            };
+          })
+        );
 
         finalInteraction = await Promise.race([
           ai.interactions.create({
@@ -1652,15 +1784,33 @@ app.post('/api/converse', async (req, res) => {
 
       replyText = finalInteraction.output_text?.trim() || '';
       const modelCites = extractCitations(finalInteraction);
-      if (modelCites.length > 0) citations = [...modelCites, ...liveCitations].slice(0, 5);
+      if (modelCites.length > 0) {
+        const seenUrls = new Set<string>();
+        citations = [...modelCites, ...citations]
+          .filter((c) => {
+            if (!c.url || seenUrls.has(c.url)) return false;
+            seenUrls.add(c.url);
+            return true;
+          })
+          .slice(0, 6);
+      }
     } catch {
-      if (newsData && newsData.stories.length > 0) {
-        replyText = `Here are the latest verified headlines (${newsData.timeframeLabel}): ${newsData.stories
+      if (liveInfo.citations.length > 0) {
+        replyText = `Here is what verified live sources are reporting right now: ${liveInfo.citations
           .slice(0, 3)
-          .map((s) => `${s.sourceName} reports ${s.headline}.`)
-          .join(' ')}`;
-      } else if (weatherData) {
-        replyText = weatherData.summary;
+          .map((c) => c.title || c.domain)
+          .filter(Boolean)
+          .join('; ')}.`;
+      } else if (liveInfo.contextText.trim()) {
+        const firstLines = liveInfo.contextText
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith('[') && !line.startsWith('('))
+          .slice(0, 3)
+          .join(' ');
+        replyText =
+          firstLines ||
+          "I couldn't confirm a live update right this second, so I won't guess. Ask again in a moment and I'll recheck.";
       } else {
         replyText =
           activeMode === 'work'
@@ -1935,17 +2085,22 @@ app.post('/api/work/execute', async (req, res) => {
       workStyle: workStyle || 'confident',
     });
 
-    const useSearch = task === 'research' || task === 'factcheck';
+    const useSearch =
+      task === 'research' ||
+      task === 'factcheck' ||
+      (task === 'warroom' && /(market|rate|price|law|news|2025|2026|competitor|trend|current|latest)/i.test(input));
     let liveSourcesText = '';
     let citations: Array<{ url: string; title?: string; domain?: string }> = [];
 
     if (useSearch) {
-      const feed = await fetchVerifiedNews({ query: input.trim(), timeframe: 'week', limit: 5 });
-      if (feed.stories.length > 0) {
-        liveSourcesText = `\n\nRecent verified reporting:\n${feed.stories
-          .map((s, i) => `${i + 1}. [${s.sourceName}, ${s.publishedHint}] ${s.headline} — ${s.summary}`)
-          .join('\n')}`;
-        citations = feed.stories.flatMap((s) => s.sources).slice(0, 5);
+      const liveInfo = await lookupLiveWorldInfo({
+        query: input.trim(),
+        mode: 'work',
+        forceNews: task === 'research' || task === 'factcheck',
+      });
+      if (liveInfo.contextText) {
+        liveSourcesText = liveInfo.contextText;
+        citations = liveInfo.citations;
       }
     }
 
@@ -2701,12 +2856,23 @@ app.post('/api/steward/advise', async (req, res) => {
       res.status(400).json({ error: 'Describe the money question or number first.' });
       return;
     }
+    const liveInfo = await lookupLiveWorldInfo({
+      query: prompt,
+      mode: 'steward',
+      forceFinance: /(rate|fx|usd|eur|gbp|try|ngn|currency|mortgage|inflation|apr|rent|house|home|buy|tax|crypto|btc)/i.test(
+        `${kind || ''} ${prompt}`
+      ),
+    });
+    const liveBlock = liveInfo.contextText
+      ? `\n\nVerified live financial & economic context (use ONLY numbers shown here — never invent current rates):\n${liveInfo.contextText.trim()}`
+      : '';
+
     const labels: Record<string, string> = {
-      afford: `Give a calm, honest "Can I actually afford this?" breakdown with clear trade-offs and buffer check for: "${prompt}". Plain text only, no markdown.`,
-      negotiate: `Write a crisp, polite, confident word-for-word negotiation script (plus 2 quick follow-up lines if they push back) for: "${prompt}". Plain text only, no markdown.`,
-      debt: `Outline a shame-free, realistic step-by-step payoff order and breathing room plan for: "${prompt}". Plain text only, no markdown.`,
-      rentbuy: `Compare the honest practical trade-offs (flexibility, hidden costs, peace of mind, break-even questions) for: "${prompt}". Plain text only, no markdown.`,
-      subscriptions: `Help trim quiet spending leaks without making life miserable based on: "${prompt}". Plain text only, no markdown.`,
+      afford: `Give a calm, honest "Can I actually afford this?" breakdown with clear trade-offs and buffer check for: "${prompt}".${liveBlock}\nPlain text only, no markdown.`,
+      negotiate: `Write a crisp, polite, confident word-for-word negotiation script (plus 2 quick follow-up lines if they push back) for: "${prompt}".${liveBlock}\nPlain text only, no markdown.`,
+      debt: `Outline a shame-free, realistic step-by-step payoff order and breathing room plan for: "${prompt}".${liveBlock}\nPlain text only, no markdown.`,
+      rentbuy: `Compare the honest practical trade-offs (flexibility, hidden costs, peace of mind, break-even questions) for: "${prompt}".${liveBlock}\nPlain text only, no markdown.`,
+      subscriptions: `Help trim quiet spending leaks without making life miserable based on: "${prompt}".${liveBlock}\nPlain text only, no markdown.`,
     };
     try {
       const text = await runPlausText({
@@ -2719,7 +2885,7 @@ app.post('/api/steward/advise', async (req, res) => {
         timeoutMs: 13500,
       });
       if (text) {
-        res.json({ text: stripMarkdownPlain(text) });
+        res.json({ text: stripMarkdownPlain(text), citations: liveInfo.citations });
         return;
       }
     } catch {
@@ -3336,7 +3502,7 @@ app.post('/api/circles/:id/postcards', (req, res) => {
     res.status(400).json({ error: 'Record a short voice postcard first.' });
     return;
   }
-  const cleanMime = mimeType?.split(';')[0] || 'audio/webm';
+  const cleanMime = sanitizeAudioMime(mimeType);
   const buf = Buffer.from(audioBase64, 'base64');
   if (buf.length > 8 * 1024 * 1024) {
     res.status(400).json({ error: 'Voice postcard is too large. Keep it under 60 seconds.' });
@@ -3368,8 +3534,13 @@ app.get('/api/circles/:id/postcards/:msgId/audio', (req, res) => {
     res.status(404).json({ error: 'Voice postcard audio not found.' });
     return;
   }
-  res.setHeader('Content-Type', found.mimeType);
-  fs.createReadStream(found.filePath).pipe(res);
+  res.setHeader('Content-Type', sanitizeAudioMime(found.mimeType));
+  const stream = fs.createReadStream(found.filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) res.status(404).json({ error: 'Voice postcard audio not found.' });
+    else res.end();
+  });
+  stream.pipe(res);
 });
 
 // Hosted Group Games right inside Circles
@@ -3683,8 +3854,23 @@ Return JSON: greeting, reflectionPrompt, encouragement, spokenScript (gentle 30-
 });
 
 // Cross-Device Sync Spaces (instant sync between iPhone, iPad, and desktop without external logins)
+const MAX_SYNC_BYTES = 512 * 1024;
+function parseSyncPayload(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  try {
+    if (JSON.stringify(raw).length > MAX_SYNC_BYTES) return null;
+    return raw as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 app.post('/api/sync/create', (req, res) => {
-  const payload = (req.body?.payload || {}) as Record<string, unknown>;
+  const payload = parseSyncPayload(req.body?.payload ?? {});
+  if (!payload) {
+    res.status(400).json({ error: 'Sync data is invalid or too large.' });
+    return;
+  }
   const space = createSyncSpace(payload);
   res.json({ code: space.code, updatedAt: space.updatedAt });
 });
@@ -3699,8 +3885,16 @@ app.get('/api/sync/:code', (req, res) => {
 });
 
 app.post('/api/sync/:code/push', (req, res) => {
-  const payload = (req.body?.payload || {}) as Record<string, unknown>;
+  const payload = parseSyncPayload(req.body?.payload);
+  if (!payload) {
+    res.status(400).json({ error: 'Sync data is invalid or too large.' });
+    return;
+  }
   const space = upsertSyncSpace(req.params.code, payload);
+  if (!space) {
+    res.status(400).json({ error: 'Invalid sync code.' });
+    return;
+  }
   res.json({ code: space.code, updatedAt: space.updatedAt });
 });
 
@@ -3708,6 +3902,26 @@ app.post('/api/sync/:code/push', (req, res) => {
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'Not found.' });
 });
+
+// Final JSON error guard so internal errors never emit HTML stack traces
+app.use(
+  (
+    err: Error,
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (req.path.startsWith('/api/')) {
+      res.status(500).json({ error: getApiErrorMessage(err) });
+      return;
+    }
+    res.status(500).send('Something went wrong. Please refresh.');
+  }
+);
 
 // Mount Vite in dev or static dist in production
 async function bootstrap() {
@@ -3728,6 +3942,16 @@ async function bootstrap() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Plaus.Production server ready on http://localhost:${PORT}`);
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled async rejection:', reason instanceof Error ? reason.message : reason);
   });
 }
 
