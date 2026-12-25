@@ -56,6 +56,7 @@ import {
   type SavedPlaceItem,
   type VoiceDumpEntry,
 } from '../types/plaus';
+import { formatMemoryAgeLabel } from '../utils/livingPresence';
 import { FutureVoiceLettersSection, LivingMemoirSection } from './LegacyView';
 import {
   PatternInsightsSection,
@@ -84,6 +85,7 @@ interface DayRhythmViewProps {
   onToggleAutoMemory: () => void;
   onAddMemory: (text: string, category: MemoryCategory, followUpDate?: string) => void;
   onDeleteMemory: (id: string) => void;
+  onMarkMemoryCheckedIn?: (id: string) => void;
   moodHistory: MoodCheckIn[];
   onLogMood: (emotion: EmotionState) => void;
   // Archive
@@ -189,6 +191,7 @@ export function DayRhythmView({
   onToggleAutoMemory,
   onAddMemory,
   onDeleteMemory,
+  onMarkMemoryCheckedIn,
   moodHistory,
   onLogMood,
   archive,
@@ -989,34 +992,57 @@ export function DayRhythmView({
               </p>
             ) : (
               <div className="divide-y divide-white/[0.07] border-y border-white/[0.07]">
-                {filteredMemories.map((m) => (
-                  <div key={m.id} className="py-4 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="text-sm text-[#F5F2EC] leading-snug">{m.text}</p>
-                      <p className="text-[11px] text-[#9E978B] mt-1">
-                        {MEMORY_CATEGORY_LABELS[m.category]}
-                        {m.followUpDate ? ` · Follow up ${m.followUpDate}` : ''}
-                      </p>
+                {filteredMemories.map((m) => {
+                  const ageLabel = formatMemoryAgeLabel(m.createdAt);
+                  const todayIso = new Date().toISOString().slice(0, 10);
+                  const isDue = Boolean(m.followUpDate && !m.checkInDone && m.followUpDate <= todayIso);
+                  return (
+                    <div key={m.id} className="py-4 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-sm text-[#F5F2EC] leading-snug">{m.text}</p>
+                        <p className="text-[11px] text-[#9E978B] mt-1 flex flex-wrap items-center gap-x-1.5">
+                          <span>{MEMORY_CATEGORY_LABELS[m.category]}</span>
+                          {ageLabel && <span>· {ageLabel}</span>}
+                          {m.followUpDate && !m.checkInDone && (
+                            <span className={isDue ? 'text-[#E8A054] font-medium' : ''}>
+                              · {isDue ? 'Follow up due' : `Follow up ${m.followUpDate}`}
+                            </span>
+                          )}
+                          {m.checkInDone && <span className="text-[#79B89B]">· Checked in</span>}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMarkMemoryCheckedIn?.(m.id);
+                            onAskCompanion(`Check in with me naturally about this: ${m.text}`);
+                          }}
+                          className="px-3 py-1.5 rounded-full text-xs bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[#B4ADA1] hover:text-[#F5F2EC] cursor-pointer transition-all"
+                        >
+                          Talk
+                        </button>
+                        {isDue && onMarkMemoryCheckedIn && (
+                          <button
+                            type="button"
+                            onClick={() => onMarkMemoryCheckedIn(m.id)}
+                            className="px-2.5 py-1.5 rounded-full text-xs text-[#79B89B] hover:bg-[#79B89B]/10 border border-[#79B89B]/25 cursor-pointer transition-all"
+                          >
+                            Done
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMemory(m.id)}
+                          aria-label="Delete memory"
+                          className="p-2 text-[#7C766C] hover:text-[#D96B52] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onAskCompanion(`Check in with me about this: ${m.text}`)}
-                        className="px-3 py-1.5 rounded-full text-xs bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-[#B4ADA1] hover:text-[#F5F2EC] cursor-pointer transition-all"
-                      >
-                        Talk
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteMemory(m.id)}
-                        aria-label="Delete memory"
-                        className="p-2 text-[#7C766C] hover:text-[#D96B52] cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

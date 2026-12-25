@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   CalendarClock,
   Camera,
   Ear,
@@ -51,6 +52,7 @@ import {
   type MusicVibeId,
   type NavTab,
   type NewsStyleId,
+  type PinnedPersonality,
   type RootsStyleId,
   type SavedBridgePhrase,
   type StewardStyleId,
@@ -92,6 +94,8 @@ interface CommandPaletteProps {
   letters?: FutureVoiceLetter[];
   savedPhrases?: SavedBridgePhrase[];
   archive?: ConversationArchiveItem[];
+  pinnedPersonalities?: PinnedPersonality[];
+  onSelectPinnedPersonality?: (p: PinnedPersonality) => void;
   onAskPrompt?: (prompt: string) => void;
 }
 
@@ -138,6 +142,8 @@ export function CommandPalette({
   letters = [],
   savedPhrases = [],
   archive = [],
+  pinnedPersonalities = [],
+  onSelectPinnedPersonality,
   onAskPrompt,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
@@ -156,6 +162,19 @@ export function CommandPalette({
       fn();
     };
     return [
+      ...(onSelectPinnedPersonality
+        ? pinnedPersonalities.map((pp) => ({
+            id: `pin-${pp.id}`,
+            label: `${MODE_META[pp.mode]?.companionName || pp.mode} · ${pp.label}`,
+            group: 'Pinned Favorites',
+            hint: MODE_META[pp.mode]?.label || pp.mode,
+            icon: Bookmark,
+            run: closeAnd(() => {
+              onSelectNav('talk');
+              onSelectPinnedPersonality(pp);
+            }),
+          }))
+        : []),
       { id: 'rit-am', label: 'Start Morning Ritual', group: 'Rituals', hint: 'Weather · news · day', icon: Sun, run: closeAnd(() => onStartRitual('morning')) },
       { id: 'rit-pm', label: 'Start Evening Wind-Down', group: 'Rituals', hint: 'Breathe · rain · close day', icon: Moon, run: closeAnd(() => onStartRitual('evening')) },
       { id: 'breath', label: 'Guided Breathing Pacer', group: 'Rituals', hint: '4-7-8 · Box · Reset', icon: Wind, run: closeAnd(onOpenBreath) },
@@ -409,11 +428,13 @@ export function CommandPalette({
     onSelectMode,
     onSelectNav,
     onSelectNewsStyle,
+    onSelectPinnedPersonality,
     onSelectRootsStyle,
     onSelectStewardStyle,
     onSelectWorkStyle,
     onStartRitual,
     people,
+    pinnedPersonalities,
     savedPhrases,
   ]);
 

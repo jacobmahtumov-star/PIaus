@@ -324,7 +324,7 @@ export function PeopleTrackerSection({
                     )}
                     {p.phone && (
                       <a
-                        href={`tel:${p.phone}`}
+                        href={`tel:${p.phone.replace(/[^0-9+*#]/g, '')}`}
                         className="text-[#E8A054] hover:underline flex items-center gap-1"
                       >
                         <Phone className="w-3 h-3" /> Call
